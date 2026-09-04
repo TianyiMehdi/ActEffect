@@ -67,6 +67,11 @@ class PolicyServerWrapper:
             raise ValueError(
                 f"PolicyServerWrapper: no action_horizon or future_action_window_size found in model config for {self._ckpt_path}"
             )
+        self._action_mode = str(
+            model_cfg.get("datasets", {}).get("vla_data", {}).get("action_mode", "abs")
+        )
+        self._action_dim = int(action_model_cfg.get("action_dim", 0))
+        self._state_dim = int(action_model_cfg.get("state_dim", 0))
         # Cache of PolicyNormProcessor instances per unnorm_key.
         # For single-dataset ckpts unnorm_key is auto-selected; for multi-dataset
         # ckpts clients must pass unnorm_key per request.
@@ -76,11 +81,13 @@ class PolicyServerWrapper:
         # Peek at available keys without building a full processor.
         _, _ns = read_mode_config(self._ckpt_path)
         self._available_unnorm_keys: List[str] = list(_ns.keys())
+        self._video_keys: List[str] = []
 
         # Eagerly build when unambiguous; defer for multi-key / no explicit key.
         if unnorm_key is not None or len(self._available_unnorm_keys) == 1:
             default_proc = self._get_processor(unnorm_key)
             self._default_unnorm_key = default_proc.unnorm_key
+            self._video_keys = default_proc.video_keys
             logging.info(
                 "PolicyServerWrapper ready: action_chunk_size=%d, default_unnorm_key=%s, "
                 "available_unnorm_keys=%s, action_keys=%s, state_keys=%s",
@@ -115,6 +122,10 @@ class PolicyServerWrapper:
             "action_chunk_size": self._action_chunk_size,
             "available_unnorm_keys": self._available_unnorm_keys,
             "default_unnorm_key": self._default_unnorm_key,
+            "action_mode": self._action_mode,
+            "action_dim": self._action_dim,
+            "state_dim": self._state_dim,
+            "video_keys": self._video_keys,
         }
         # Enrich with per-embodiment keys when a default processor already exists.
         if self._default_unnorm_key is not None:

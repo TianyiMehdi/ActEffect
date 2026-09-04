@@ -339,6 +339,10 @@ class PolicyNormProcessor:
         return list(self._state_keys)
 
     @property
+    def video_keys(self) -> List[str]:
+        return list(self._data_config.video_keys)
+
+    @property
     def unnorm_key(self) -> str:
         return self._unnorm_key
 
