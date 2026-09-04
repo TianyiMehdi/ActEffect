@@ -118,3 +118,31 @@ def test_compute_replay_metrics_reports_expected_fields():
     assert metrics["gripper_agreement_rate"] == pytest.approx(1.0)
     assert metrics["max_abs_rel_joint_offset"] == pytest.approx(0.1)
     assert metrics["max_adjacent_abs_target_jump"] == pytest.approx(0.5)
+
+
+def _valid_replay_arrays():
+    pred_rel = np.zeros((50, 8), dtype=np.float32)
+    target_rel = np.zeros((50, 8), dtype=np.float32)
+    pred_abs = np.zeros((50, 8), dtype=np.float32)
+    return pred_rel, target_rel, pred_abs
+
+
+@pytest.mark.parametrize(
+    "mutator",
+    [
+        lambda arrays: (np.zeros((49, 8), dtype=np.float32), arrays[1], arrays[2]),
+        lambda arrays: (arrays[0], np.zeros((49, 8), dtype=np.float32), arrays[2]),
+        lambda arrays: (arrays[0], arrays[1], np.zeros((49, 8), dtype=np.float32)),
+    ],
+)
+def test_compute_replay_metrics_rejects_invalid_shapes(mutator):
+    arrays = _valid_replay_arrays()
+    with pytest.raises(ValueError, match="expected action shape"):
+        compute_replay_metrics(*mutator(arrays))
+
+
+def test_compute_replay_metrics_rejects_non_finite_values():
+    pred_rel, target_rel, pred_abs = _valid_replay_arrays()
+    pred_rel[0, 0] = np.nan
+    with pytest.raises(ValueError, match="finite"):
+        compute_replay_metrics(pred_rel, target_rel, pred_abs)

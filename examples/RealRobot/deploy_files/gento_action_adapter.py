@@ -75,6 +75,12 @@ def compute_replay_metrics(
     target_rel = np.asarray(target_rel, dtype=np.float32)
     pred_abs = np.asarray(pred_abs, dtype=np.float32)
 
+    for array in (pred_rel, target_rel, pred_abs):
+        if array.shape != (EXPECTED_CHUNK_SIZE, EXPECTED_ACTION_DIM):
+            raise ValueError(f"expected action shape (50, 8), got {array.shape}")
+        if not np.isfinite(array).all():
+            raise ValueError("actions must be finite")
+
     joint_err = pred_rel[:, :7] - target_rel[:, :7]
     per_joint_rmse_rad = np.sqrt(np.mean(joint_err**2, axis=0))
     joint_rmse_rad = float(np.sqrt(np.mean(joint_err**2)))
