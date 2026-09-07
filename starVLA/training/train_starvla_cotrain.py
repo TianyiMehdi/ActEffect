@@ -22,7 +22,6 @@ from typing import Tuple
 import numpy as np
 import torch
 import torch.distributed as dist
-import wandb
 from accelerate import Accelerator, DeepSpeedPlugin
 from accelerate.logging import get_logger
 from accelerate.utils import set_seed
@@ -36,6 +35,7 @@ from starVLA.dataloader import build_dataloader
 from starVLA.model.framework.base_framework import build_framework
 from starVLA.model.framework.share_tools import apply_config_compat
 from starVLA.training.trainer_utils.config_tracker import AccessTrackedConfig, wrap_config
+from starVLA.training.trainer_utils.trackers import build_trackers
 from starVLA.training.trainer_utils.trainer_tools import TrainerUtils, build_param_lr_groups, setup_optimizer_and_scheduler, normalize_dotlist_args
 
 deepspeed_plugin = DeepSpeedPlugin()
@@ -123,7 +123,7 @@ class VLAMTrainer(TrainerUtils):
             )
         )
 
-        self._init_wandb()
+        self._init_trackers()
         self._init_checkpointing()
 
     def _save_initial_configs(self):
@@ -155,16 +155,9 @@ class VLAMTrainer(TrainerUtils):
             * self.accelerator.gradient_accumulation_steps
         )
 
-    def _init_wandb(self):
-        """Initialize Weights & Biases."""
-        if self.accelerator.is_main_process:
-            wandb.init(
-                name=self.config.run_id,
-                dir=os.path.join(self.config.output_dir, "wandb"),
-                project=self.config.wandb_project,
-                entity=self.config.wandb_entity,
-                group="vla-train",
-            )
+    def _init_trackers(self):
+        """Initialize the metric backends named by `cfg.trackers`."""
+        self.trackers = build_trackers(self.config, enabled=self.accelerator.is_main_process)
 
     def _init_checkpointing(self):
         """Initialize checkpoint directory."""
@@ -219,7 +212,7 @@ class VLAMTrainer(TrainerUtils):
                 group_name = group.get("name", str(i))
                 metrics[f"learning_rate/{group_name}"] = last_lrs[i] if i < len(last_lrs) else last_lrs[-1]
             metrics["epoch"] = round(self.completed_steps / len(self.vla_train_dataloader), 2)
-            wandb.log(metrics, step=self.completed_steps)
+            self.trackers.log(metrics, self.completed_steps)
             logger.info(f"Step {self.completed_steps}, Loss: {metrics})")
 
     def _create_data_iterators(self):
@@ -376,7 +369,7 @@ class VLAMTrainer(TrainerUtils):
             logger.info(f"Training complete. Final model saved at {final_checkpoint}")
 
         if self.accelerator.is_main_process:
-            wandb.finish()
+            self.trackers.close()
 
         self.accelerator.wait_for_everyone()
 

@@ -1,0 +1,109 @@
+server:
+  host: 127.0.0.1
+  port: 10093
+  unnorm_key: new_embodiment
+  request_timeout_s: 1.0
+  # Replan before the 50-step chunk runs out. Returned actions corresponding
+  # to elapsed inference time are skipped instead of being executed late.
+  replan_interval_steps: 35
+  max_inference_latency_s: 0.9
+  task: "Pull out the left‑side USB plug, then insert it into the right side."
+
+robot:
+  fps: 50
+  feedback_topic: /info/joint_feedback
+  left_arm_command_topic: /control/joint_cmd_A
+  right_arm_command_topic: /control/joint_cmd_B
+  right_gripper_command_topic: /control/gripperValueR
+  body_command_topic: /control/joint_cmd_body
+  head_command_topic: /control/joint_cmd_head
+  left_gripper_command_topic: /control/gripperValueL
+  initial_left_gripper: 0.0
+  initial_right_gripper: 0.0
+  # gx-vla defaults: do not silently switch robot control mode at startup.
+  auto_enable: false
+  clock_drift_threshold_s: 0.05
+  max_joint_delta_per_step: 0.1
+  max_feedback_age_s: 0.25
+  max_camera_age_s: 0.5
+  startup_timeout_s: 10.0
+  # Matches the existing gx-vla insert-usb evaluator (12000 seconds).
+  episode_time_s: 12000
+
+# Same defaults as gx-vla. This block is live configuration, but smoothing is
+# deliberately OFF until enabled here.
+action_smoothing:
+  enabled: false
+  ema_alpha: 0.15
+  boundary_blend_steps: 8
+  boundary_blend_curve: smoothstep
+  excluded_action_names:
+    - gripper_L
+    - gripper_R
+    - base.vx
+    - base.wz
+
+# VR intervention is enabled in the original evaluator. Active arm/body/head
+# groups override policy/hold commands; gripper flags remain excluded because
+# they are unreliable on this rig.
+teleop:
+  enabled: true
+  unified_cmd_topic: /teleop/unified_cmd
+  episode_event_topic: /teleop/episode_event
+  episode_event_cooldown_s: 2.0
+  release_debounce_steps: 10
+  max_command_age_s: 0.25
+
+# The original evaluator returns home on startup, on Left/Right, and on timeout.
+# Reset motion is issued only in --enable-commanding mode.
+reset:
+  reset_time_s: 5.0
+  step_dt_s: 0.02
+  move_time_s: 5.0
+  joint_angle_unit: rad
+  gripper_open_position: 0.0
+  gripper_reset_positions:
+    gripper_L: 0.0
+    gripper_R: 0.0
+  ee_position_randomize:
+    arms: [right]
+    offset_min_m: [-0.05, -0.05, -0.05]
+    offset_max_m: [0.00, 0.05, 0.05]
+    keep_orientation: true
+    max_attempts: 16
+  fixed_reset_joint_positions:
+    Joint1_L: 1.5027670860290527
+    Joint2_L: -0.3320577144622803
+    Joint3_L: -0.7299023270606995
+    Joint4_L: -2.0058014392852783
+    Joint5_L: -0.4187965393066406
+    Joint6_L: -0.24170121550559998
+    Joint7_L: -0.03299484774470329
+    Joint1_R: -1.405889630317688
+    Joint2_R: -1.4744564294815063
+    Joint3_R: 1.5898295640945435
+    Joint4_R: -0.9904932975769043
+    Joint5_R: 0.3711680769920349
+    Joint6_R: -0.9392293095588684
+    Joint7_R: 0.45744025707244873
+    waist_rotation: -0.19780026376247406
+    waist_pitch: -0.6916832327842712
+    waist_lift: 0.695559024810791
+    head_yaw: -0.148049995303154
+    head_pitch: -0.43631941080093384
+
+# Order is part of the trained model contract. crop_tlhw means
+# [top, left, height, width] and matches the data-collection configuration.
+cameras:
+  - name: overhead
+    topic: /overhead/color/image_raw/compressed
+    source_hw: [480, 640]
+    crop_tlhw: [195, 375, 285, 265]
+  - name: waist
+    topic: /waist/color/image_raw/compressed
+    source_hw: [720, 1280]
+    crop_tlhw: [60, 580, 560, 580]
+  - name: wrist_right
+    topic: /wrist_right/color/image_raw/compressed
+    source_hw: [720, 1280]
+    crop_tlhw: [240, 290, 480, 750]

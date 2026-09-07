@@ -13,6 +13,7 @@ from typing import Any, Dict, List
 
 import numpy as np
 import torch
+from omegaconf import OmegaConf
 from transformers import PretrainedConfig, PreTrainedModel
 
 from starVLA.model.framework.share_tools import dict_to_namespace, read_mode_config
@@ -220,7 +221,9 @@ class baseframework(PreTrainedModel):
 
         Args:
             pretrained_checkpoint: Path to .pt file inside run/checkpoints directory.
-            **kwargs: Extra constructor overrides passed to subclass.
+            **kwargs: ``config_overrides`` may contain a nested mapping merged
+                over the saved config before model construction. Other legacy
+                keywords remain ignored for backward compatibility.
 
         Returns:
             baseframework: Instantiated model (left on CPU; caller decides device).
@@ -229,10 +232,14 @@ class baseframework(PreTrainedModel):
             RuntimeError: If state_dict key mismatch occurs under strict=True.
             FileNotFoundError: If underlying files are missing (surfaced earlier).
         """
+        config_overrides = kwargs.pop("config_overrides", None)
+
         pretrained_checkpoint = Path(pretrained_checkpoint)
         model_config, norm_stats = read_mode_config(pretrained_checkpoint)  # read config and norm_stats
 
         config = dict_to_namespace(model_config)
+        if config_overrides:
+            config = OmegaConf.merge(config, OmegaConf.create(config_overrides))
         model_config = config
         model_config.trainer.pretrained_checkpoint = None
         
@@ -266,4 +273,3 @@ class baseframework(PreTrainedModel):
         # **ensure model is on GPU**
         FrameworkModel = FrameworkModel
         return FrameworkModel
-

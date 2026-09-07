@@ -20,7 +20,7 @@ import time
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import gymnasium as gym
 import numpy as np
@@ -38,6 +38,21 @@ from examples.Robocasa_tabletop.eval_files.wrappers.video_recording_wrapper impo
     VideoRecorder,
     VideoRecordingWrapper,
 )
+
+
+def parse_delta_indices(value: str | Sequence[int] | np.ndarray | None) -> Optional[np.ndarray]:
+    if value is None:
+        return None
+    if isinstance(value, np.ndarray):
+        return value.astype(int)
+    if isinstance(value, (list, tuple)):
+        return np.array(value, dtype=int)
+
+    text = str(value).strip()
+    if text.lower() in {"none", "null", ""}:
+        return None
+    parts = text.replace(",", " ").split()
+    return np.array([int(part) for part in parts], dtype=int)
 
 
 @dataclass
@@ -71,8 +86,25 @@ class SimulationConfig:
     env_name: str
     n_episodes: int = 2
     n_envs: int = 1
+    seed: Optional[int] = None
     video: VideoConfig = field(default_factory=VideoConfig)
     multistep: MultiStepConfig = field(default_factory=MultiStepConfig)
+
+
+class EpisodeSeedWrapper(gym.Wrapper):
+    """Assign a deterministic, non-overlapping seed to every episode reset."""
+
+    def __init__(self, env: gym.Env, base_seed: int, env_idx: int, n_envs: int):
+        super().__init__(env)
+        self.base_seed = base_seed
+        self.env_idx = env_idx
+        self.n_envs = n_envs
+        self.episode_idx = 0
+
+    def reset(self, *, seed=None, options=None):
+        episode_seed = self.base_seed + self.env_idx + self.episode_idx * self.n_envs
+        self.episode_idx += 1
+        return self.env.reset(seed=episode_seed, options=options)
 
 
 class SimulationInferenceEnv:
@@ -182,8 +214,18 @@ class SimulationInferenceEnv:
 
 def _create_single_env(config: SimulationConfig, idx: int) -> gym.Env:
     """Create a single environment with appropriate wrappers."""
+    # AsyncVectorEnv spawns fresh Python workers that may not inherit inline shell
+    # env-var assignments. With CUDA_VISIBLE_DEVICES restricted to one GPU, EGL
+    # should use local visible device 0 inside the worker.
+    os.environ.setdefault("MUJOCO_EGL_DEVICE_ID", "0")
     # Create base environment
-    env = gym.make(config.env_name, enable_render=True)
+    if config.seed is None:
+        env = gym.make(config.env_name, enable_render=True)
+    else:
+        initial_seed = config.seed + idx
+        np.random.seed(initial_seed)
+        env = gym.make(config.env_name, enable_render=True, seed=initial_seed)
+        env = EpisodeSeedWrapper(env, config.seed, idx, config.n_envs)
     # Add video recording wrapper if needed (only for the first environment)
     if config.video.video_dir is not None:
         video_recorder = VideoRecorder.create_h264(
@@ -219,6 +261,9 @@ def run_evaluation(
     n_envs: int = 1,
     n_action_steps: int = 2,
     max_episode_steps: int = 100,
+    video_delta_indices: Optional[np.ndarray] = None,
+    state_delta_indices: Optional[np.ndarray] = None,
+    seed: Optional[int] = None,
 ) -> Tuple[str, List[bool]]:
     """
     Simple entry point to run a simulation evaluation.
@@ -238,8 +283,14 @@ def run_evaluation(
         env_name=env_name,
         n_episodes=n_episodes,
         n_envs=n_envs,
+        seed=seed,
         video=VideoConfig(video_dir=video_dir),
-        multistep=MultiStepConfig(n_action_steps=n_action_steps, max_episode_steps=max_episode_steps),
+        multistep=MultiStepConfig(
+            video_delta_indices=np.array([0]) if video_delta_indices is None else video_delta_indices,
+            state_delta_indices=np.array([0]) if state_delta_indices is None else state_delta_indices,
+            n_action_steps=n_action_steps,
+            max_episode_steps=max_episode_steps,
+        ),
     )
     # Create client and run simulation
     client = SimulationInferenceEnv(model=model)
@@ -266,6 +317,8 @@ class Args:
     n_envs: int = 1  # Number of rollouts per task
     max_episode_steps: int = 360  #
     n_action_steps: int = 3
+    video_delta_indices: str = "0"
+    state_delta_indices: str = "0"
 
     #################################################################################################################
     # Utils
@@ -274,7 +327,7 @@ class Args:
         "experiments/1029_qwenGR00T_fourier_gr1_unified_1000_PnPMilkToMicrowaveClose_gpus_woPretrain_wState/checkpoints/steps_20000_pytorch_model.pt.log/gr1_unified/logs/PnPMilkToMicrowaveClose_GR1ArmsAndWaistFourierHands_Env"  # Path to save videos
     )
 
-    seed: int = 7  # Random Seed (for reproducibility)
+    seed: Optional[int] = None  # None preserves the historical unseeded protocol.
 
     pretrained_path: str = (
         "results/Checkpoints/1029_qwenGR00T_fourier_gr1_unified_1000_PnPMilkToMicrowaveClose_gpus_woPretrain_wState/checkpoints/steps_20000_pytorch_model.pt"
@@ -301,6 +354,9 @@ def eval_gr1_unified(args: Args) -> None:
         n_envs=args.n_envs,
         n_action_steps=args.n_action_steps,
         max_episode_steps=args.max_episode_steps,
+        video_delta_indices=parse_delta_indices(args.video_delta_indices),
+        state_delta_indices=parse_delta_indices(args.state_delta_indices),
+        seed=args.seed,
     )
 
 

@@ -301,9 +301,30 @@ class PolicyNormProcessor:
         self._action_key_dims: Dict[str, int] = _infer_key_dims(
             self._data_config, stats_for_unnorm, self._action_keys, "action"
         )
-        self._state_key_dims: Dict[str, int] = _infer_key_dims(
-            self._data_config, stats_for_unnorm, self._state_keys, "state"
-        )
+        state_metadata_valid = True
+        try:
+            self._state_key_dims: Dict[str, int] = _infer_key_dims(
+                self._data_config, stats_for_unnorm, self._state_keys, "state"
+            )
+        except ValueError as e:
+            state_metadata_valid = False
+            logger.warning(
+                "Disabling state metadata for %s because saved state stats do not match "
+                "the current DataConfig: %s",
+                self._ckpt_path,
+                e,
+            )
+            self._state_keys = []
+            self._state_key_dims = {}
+
+        if not state_metadata_valid and isinstance(self._transform, ComposedModalityTransform):
+            self._transform = ComposedModalityTransform(
+                transforms=[
+                    transform
+                    for transform in self._transform.transforms
+                    if not any(str(key).startswith("state.") for key in getattr(transform, "apply_to", []))
+                ]
+            )
 
         # 5) Build & bind metadata.
         ds_meta = _build_dataset_metadata(
@@ -353,6 +374,33 @@ class PolicyNormProcessor:
     @property
     def transform(self) -> ComposedModalityTransform:
         return self._transform
+
+    def apply_state(self, raw_state: np.ndarray) -> np.ndarray:
+        """Apply the training-time state transform to raw env state."""
+        raw_state = np.asarray(raw_state, dtype=np.float32)
+        if not self._state_keys:
+            return raw_state
+        if raw_state.shape[-1] != sum(self._state_key_dims.get(k, 1) for k in self._state_keys):
+            raise ValueError(
+                f"Expected raw state last dim {sum(self._state_key_dims.get(k, 1) for k in self._state_keys)}, "
+                f"got {raw_state.shape[-1]} for shape {raw_state.shape}"
+            )
+
+        data: Dict[str, np.ndarray] = {}
+        cursor = 0
+        for full_key in self._state_keys:
+            dim_k = self._state_key_dims.get(full_key, 1)
+            data[full_key] = raw_state[..., cursor : cursor + dim_k].astype(np.float32, copy=False)
+            cursor += dim_k
+
+        out = self._transform.apply(data)
+        parts: List[np.ndarray] = []
+        for full_key in self._state_keys:
+            v = out[full_key]
+            if isinstance(v, torch.Tensor):
+                v = v.detach().cpu().numpy()
+            parts.append(np.asarray(v))
+        return np.concatenate(parts, axis=-1)
 
     # ------------------------------------------------------------------
     # Inverse path (model output → env action)

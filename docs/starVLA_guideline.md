@@ -96,7 +96,7 @@ huggingface-cli download IPEC-COMMUNITY/libero_10_no_noops_1.0.0_lerobot      --
 
 # Copy modality.json to each subset
 for d in playground/Datasets/LEROBOT_LIBERO_DATA/*/; do
-  cp examples/LIBERO/train_files/modality.json "$d/meta/"
+  cp /root/tianyi/code/starVLA/examples/LIBERO/train_files/modality.json "$d/meta/"
 done
 ```
 </details>

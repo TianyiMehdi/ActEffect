@@ -235,6 +235,8 @@ tmp
 
 */**/*.md
 */*.md
+!deployment/gento/README.md
+!deployment/gento/PARITY_AUDIT.md
 !examples/**/README.md
 
 # Whitelist specific docs that should be tracked

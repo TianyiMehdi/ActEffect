@@ -148,7 +148,7 @@ class LeRobotModalityMetadata(BaseModel):
                     f"Key: {key}, action key {subkey} not found in metadata, available action keys: {self.action.keys()}"
                 )
             return self.action[subkey]
-        elif modality == "video":
+        elif modality == "video" or modality == "future_video":
             if subkey not in self.video:
                 raise ValueError(
                     f"Key: {key}, video key {subkey} not found in metadata, available video keys: {self.video.keys()}"

@@ -19,14 +19,22 @@ class WebsocketClientPolicy:
     See WebsocketPolicyServer for a corresponding server implementation.
     """
 
-    def __init__(self, host: str = "127.0.0.1", port: Optional[int] = 10093, api_key: Optional[str] = None) -> None:
+    def __init__(
+        self,
+        host: str = "127.0.0.1",
+        port: Optional[int] = 10093,
+        api_key: Optional[str] = None,
+        connect_timeout: float = 300,
+        request_timeout: float | None = None,
+    ) -> None:
         # 0.0.0.0 cannot be used as a connection target, here default 127.0.0.1
         self._uri = f"ws://{host}"
         if port is not None:
             self._uri += f":{port}"
         self._packer = msgpack_numpy.Packer()
         self._api_key = api_key
-        self._ws, self._server_metadata = self._wait_for_server()
+        self._request_timeout = request_timeout
+        self._ws, self._server_metadata = self._wait_for_server(timeout=connect_timeout)
 
     def get_server_metadata(self) -> Dict:
         return self._server_metadata
@@ -69,7 +77,7 @@ class WebsocketClientPolicy:
     def predict_action(self, query_info: Dict) -> Dict:
         data = self._packer.pack(query_info)
         self._ws.send(data)
-        response = self._ws.recv()
+        response = self._ws.recv(timeout=self._request_timeout)
         if isinstance(response, str):
             raise RuntimeError(f"Error in inference server:\n{response}")
         return msgpack_numpy.unpackb(response)

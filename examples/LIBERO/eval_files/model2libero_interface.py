@@ -79,6 +79,10 @@ class ModelClient:
         # Cached unnormalized chunk; refreshed every `action_chunk_size` steps.
         self.raw_actions: Optional[np.ndarray] = None
 
+    @property
+    def server_metadata(self) -> dict:
+        return self._server_metadata
+
     def _add_image_to_history(self, image: np.ndarray) -> None:
         self.image_history.append(image)
         self.num_image_history = min(self.num_image_history + 1, self.horizon)

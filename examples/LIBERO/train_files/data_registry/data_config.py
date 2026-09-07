@@ -22,7 +22,6 @@ class Libero4in1DataConfig:
         "state.roll",
         "state.pitch",
         "state.yaw",
-        "state.pad",
         "state.gripper",
     ]
     action_keys = [
@@ -49,6 +48,19 @@ class Libero4in1DataConfig:
 
     def transform(self):
         return ComposedModalityTransform(transforms=[
+            StateActionToTensor(apply_to=self.state_keys),
+            StateActionTransform(
+                apply_to=self.state_keys,
+                normalization_modes={
+                    "state.x": "min_max",
+                    "state.y": "min_max",
+                    "state.z": "min_max",
+                    "state.roll": "min_max",
+                    "state.pitch": "min_max",
+                    "state.yaw": "min_max",
+                    "state.gripper": "binary",
+                },
+            ),
             StateActionToTensor(apply_to=self.action_keys),
             StateActionTransform(
                 apply_to=self.action_keys,
@@ -64,8 +76,32 @@ class Libero4in1DataConfig:
         ])
 
 
+class Libero4in1VideoFDMDataConfig(Libero4in1DataConfig):
+    observation_indices = [-3, -2, -1, 0]
+    future_video_keys = [
+        "future_video.primary_image",
+        "future_video.wrist_image",
+    ]
+    future_observation_indices = [8]
+
+    def modality_config(self):
+        modality_configs = super().modality_config()
+        modality_configs["future_video"] = ModalityConfig(
+            delta_indices=self.future_observation_indices,
+            modality_keys=self.future_video_keys,
+        )
+        return modality_configs
+
+
+class Libero4in1RolloutFDMDataConfig(Libero4in1VideoFDMDataConfig):
+    observation_indices = [0]
+    future_observation_indices = [2, 4, 6, 8]
+
+
 ROBOT_TYPE_CONFIG_MAP = {
     "libero_franka": Libero4in1DataConfig(),
+    "libero_franka_video_fdm": Libero4in1VideoFDMDataConfig(),
+    "libero_franka_rollout_fdm": Libero4in1RolloutFDMDataConfig(),
 }
 
 
@@ -96,3 +132,24 @@ DATASET_NAMED_MIXTURES = {
         ("LEROBOT_LIBERO_DATA/libero_10_no_noops_1.0.0_lerobot", 1.0, "libero_franka"),
     ],
 }
+
+DATASET_NAMED_MIXTURES["libero_all_video_fdm"] = [
+    (dataset_name, weight, "libero_franka_video_fdm")
+    for dataset_name, weight, _robot_type in DATASET_NAMED_MIXTURES["libero_all"]
+]
+
+DATASET_NAMED_MIXTURES["libero_goal_video_fdm"] = [
+    (dataset_name, weight, "libero_franka_video_fdm")
+    for dataset_name, weight, _robot_type in DATASET_NAMED_MIXTURES["libero_goal"]
+]
+
+
+DATASET_NAMED_MIXTURES["libero_all_rollout_fdm"] = [
+    (dataset_name, weight, "libero_franka_rollout_fdm")
+    for dataset_name, weight, _robot_type in DATASET_NAMED_MIXTURES["libero_all"]
+]
+
+DATASET_NAMED_MIXTURES["libero_all_phiwam"] = [
+    (dataset_name, weight, "libero_franka_rollout_fdm")
+    for dataset_name, weight, _robot_type in DATASET_NAMED_MIXTURES["libero_all"]
+]

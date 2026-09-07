@@ -41,6 +41,7 @@ from PIL import Image
 import torch.distributed as dist
 
 from starVLA.dataloader.gr00t_lerobot.video import get_all_frames, get_frames_by_timestamps
+from starVLA.dataloader.gr00t_lerobot.multiview_pack import pack_multiview_sequence
 
 from starVLA.dataloader.gr00t_lerobot.embodiment_tags import EmbodimentTag
 from starVLA.dataloader.gr00t_lerobot.schema import (
@@ -631,6 +632,8 @@ class LeRobotSingleDataset(Dataset):
         # self._episodes = self._get_episode_info() # TODO why we need this func
         self.curr_traj_data = None
         self.curr_traj_id = None
+        self._curr_v3_data_file_path = None
+        self._curr_v3_data_file = None
 
         self._trajectory_ids, self._trajectory_lengths = self._get_trajectories()
         self._modality_keys = self._get_modality_keys()
@@ -805,6 +808,13 @@ class LeRobotSingleDataset(Dataset):
                 "fps": fps,
             }
 
+        if "future_video" in self.modality_configs:
+            simplified_modality_meta["future_video"] = {}
+            for future_key in self.modality_configs["future_video"].modality_keys:
+                base_key = future_key.replace("future_video.", "")
+                if base_key not in simplified_modality_meta["video"]:
+                    raise KeyError(f"Future video key {future_key!r} maps to missing video key {base_key!r}")
+                simplified_modality_meta["future_video"][base_key] = simplified_modality_meta["video"][base_key]
 
         # 2. Dataset statistics
         def is_main():
@@ -952,7 +962,6 @@ class LeRobotSingleDataset(Dataset):
                                 "chunk_index": int(episode[chunk_col]),
                                 "file_index": int(episode[file_col]),
                             }
-                    print(video_file_indices)
                     episode_meta = {
                         "data/chunk_index": episode["data/chunk_index"],
                         "data/file_index": episode["data/file_index"],
@@ -1378,11 +1387,31 @@ class LeRobotSingleDataset(Dataset):
 
     def _pack_sample(self, data: dict) -> dict:
         """Pack transformed modality data into training sample format."""
-        step_images = []
-        for video_key in self.modality_keys["video"]:
-            image = data[video_key][0]
-            image = Image.fromarray(image).resize((224, 224))
-            step_images.append(image)
+        image_size = (224, 224)
+        if self.data_cfg is not None:
+            cfg_image_size = self.data_cfg.get("obs_image_size", self.data_cfg.get("image_size", None))
+            if cfg_image_size is not None:
+                image_size = (int(cfg_image_size[1]), int(cfg_image_size[0]))
+        pack_mode = self.data_cfg.get("pack_multiview", None) if self.data_cfg is not None else None
+
+        video_sequences = [data[video_key] for video_key in self.modality_keys["video"]]
+        step_images = [
+            Image.fromarray(image).resize(image_size)
+            for image in pack_multiview_sequence(video_sequences, mode=pack_mode)
+        ]
+        vggt_images = [
+            Image.fromarray(seq[-1]).resize(image_size)
+            for seq in video_sequences
+            if len(seq) > 0
+        ]
+
+        future_sequences = [
+            data[video_key] for video_key in self.modality_keys.get("future_video", [])
+        ]
+        future_images = [
+            Image.fromarray(image).resize(image_size)
+            for image in pack_multiview_sequence(future_sequences, mode=pack_mode)
+        ]
 
         language = data[self.modality_keys["language"][0]][0]
         action = []
@@ -1393,9 +1422,12 @@ class LeRobotSingleDataset(Dataset):
         sample = {
             "action": action,
             "image": step_images,
+            "vggt_image": vggt_images,
             "lang": language,
             "robot_tag": self.tag
         }
+        if future_images:
+            sample["future_image"] = future_images
 
         if self.data_cfg is not None and self.data_cfg.get("include_state", False) not in ["False", False]:
             state = []
@@ -1472,22 +1504,24 @@ class LeRobotSingleDataset(Dataset):
         """Get the data for a trajectory from lerobot v3."""
         if self.curr_traj_id == trajectory_id and self.curr_traj_data is not None:
             return self.curr_traj_data
-        else: #TODO check detail later
-            episode_meta = self.trajectory_ids_to_metadata[trajectory_id]
-            chunk_index = episode_meta["data/chunk_index"]
-            file_index = self.get_episode_file_index(trajectory_id)
-            # file_from_index = self.get_episode_file_from_index(trajectory_id)
-            
-            
-            parquet_path = self.dataset_path / self.data_path_pattern.format(
-                chunk_index=chunk_index, file_index=file_index
-            )
-            assert parquet_path.exists(), f"Parquet file not found at {parquet_path}"
-            file_data = pd.read_parquet(parquet_path)
-            
-            # filter by trajectory_id
-            episode_data = file_data.loc[file_data["episode_index"] == trajectory_id].copy()
-            return episode_data
+
+        episode_meta = self.trajectory_ids_to_metadata[trajectory_id]
+        parquet_path = self.dataset_path / self.data_path_pattern.format(
+            chunk_index=episode_meta["data/chunk_index"],
+            file_index=self.get_episode_file_index(trajectory_id),
+        )
+        assert parquet_path.exists(), f"Parquet file not found at {parquet_path}"
+
+        if self._curr_v3_data_file_path != parquet_path or self._curr_v3_data_file is None:
+            self._curr_v3_data_file = pd.read_parquet(parquet_path)
+            self._curr_v3_data_file_path = parquet_path
+
+        episode_data = self._curr_v3_data_file.loc[
+            self._curr_v3_data_file["episode_index"] == trajectory_id
+        ].copy()
+        self.curr_traj_id = trajectory_id
+        self.curr_traj_data = episode_data
+        return episode_data
 
 
     def get_trajectory_index(self, trajectory_id: int) -> int:
@@ -1591,8 +1625,8 @@ class LeRobotSingleDataset(Dataset):
                 video_file_index = episode_meta["data/file_index"]
             video_filename = self.video_path_pattern.format(
                 video_key=original_key,
-                chunk_index=episode_meta["data/chunk_index"],
-                file_index=episode_meta["data/file_index"],
+                chunk_index=video_chunk_index,
+                file_index=video_file_index,
             )
         return self.dataset_path / video_filename
 
@@ -1682,6 +1716,40 @@ class LeRobotSingleDataset(Dataset):
             video_path.as_posix(),
             video_timestamp,
             video_backend=self.video_backend, # TODO
+            video_backend_kwargs=self.video_backend_kwargs,
+        )
+
+    def get_future_video(
+        self,
+        trajectory_id: int,
+        key: str,
+        base_index: int,
+    ) -> np.ndarray:
+        """Get future video frames by base index. Shape: [T, H, W, C]."""
+        step_indices = self.delta_indices[key] + base_index
+        trajectory_index = self.get_trajectory_index(trajectory_id)
+        step_indices = np.maximum(step_indices, 0)
+        step_indices = np.minimum(step_indices, self.trajectory_lengths[trajectory_index] - 1)
+        assert key.startswith("future_video."), f"Future video key must start with 'future_video.', got {key}"
+        key = key.replace("future_video.", "")
+
+        video_path = self.get_video_path(trajectory_id, key)
+        assert self.curr_traj_data is not None, f"No data found for {trajectory_id=}"
+        assert "timestamp" in self.curr_traj_data.columns, f"No timestamp found in {trajectory_id=}"
+        timestamp: np.ndarray = self.curr_traj_data["timestamp"].to_numpy()
+        video_timestamp = timestamp[step_indices]
+        if self._lerobot_version == "v3.0":
+            episode_meta = self.trajectory_ids_to_metadata.get(trajectory_id, {})
+            from_timestamps = episode_meta.get("videos/from_timestamps", {})
+            original_video_key = self.lerobot_modality_meta.video[key].original_key
+            if original_video_key is None:
+                original_video_key = key
+            from_timestamp = float(from_timestamps.get(original_video_key, 0.0))
+            video_timestamp = video_timestamp + from_timestamp
+        return get_frames_by_timestamps(
+            video_path.as_posix(),
+            video_timestamp,
+            video_backend=self.video_backend,
             video_backend_kwargs=self.video_backend_kwargs,
         )
 
@@ -1813,6 +1881,8 @@ class LeRobotSingleDataset(Dataset):
         """
         if modality == "video":
             return self.get_video(trajectory_id, key, base_index)
+        elif modality == "future_video":
+            return self.get_future_video(trajectory_id, key, base_index)
         elif modality == "state" or modality == "action":
             return self.get_state_or_action(trajectory_id, modality, key, base_index)
         elif modality == "language":

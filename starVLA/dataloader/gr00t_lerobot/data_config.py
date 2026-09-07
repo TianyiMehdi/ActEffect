@@ -454,7 +454,6 @@ class Libero4in1DataConfig:
         "state.roll",
         "state.pitch",
         "state.yaw",
-        "state.pad",
         "state.gripper",
     ]
     action_keys = [
@@ -500,6 +499,20 @@ class Libero4in1DataConfig:
 
     def transform(self):
         transforms = [
+            # state transforms
+            StateActionToTensor(apply_to=self.state_keys),
+            StateActionTransform(
+                apply_to=self.state_keys,
+                normalization_modes={
+                    "state.x": "min_max",
+                    "state.y": "min_max",
+                    "state.z": "min_max",
+                    "state.roll": "min_max",
+                    "state.pitch": "min_max",
+                    "state.yaw": "min_max",
+                    "state.gripper": "binary",
+                },
+            ),
             # action transforms
             StateActionToTensor(apply_to=self.action_keys),
             StateActionTransform(

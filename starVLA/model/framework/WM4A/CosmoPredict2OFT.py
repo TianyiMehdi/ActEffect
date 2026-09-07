@@ -210,7 +210,7 @@ if __name__ == "__main__":
 
     cfg.framework.name = "CosmoPredict2OFT"
     cfg.framework.world_model = {
-        "base_wm": "./playground/Pretrained_models/nvidia/Cosmos-Predict2-2B-Video2World",
+        "base_wm": "/root/tianyi/LDA-1B/playground/Pretrained_models/nvidia/Cosmos-Predict2-2B-Video2World",
         "extract_layers": [-1],
     }
 

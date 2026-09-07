@@ -30,8 +30,6 @@ from starVLA.model.modules.action_model.AML_ActionHeader import FlowmatchingActi
 from starVLA.model.modules.vlm import get_vlm_model
 from starVLA.model.tools import FRAMEWORK_REGISTRY, CrossAttention, preprocess_images
 from starVLA.training.trainer_utils.trainer_tools import resize_images
-
-
 # ──────────────────────────────────────────────────────────────────────
 #  Default Config for ABot_M0
 #  - Documents every framework-level parameter with type + description
@@ -116,6 +114,8 @@ class ABot_M0(baseframework):
         # Merge framework defaults with YAML config (YAML wins on conflicts)
         self.config = merge_framework_config(ABot_M0DefaultConfig, config)
         self.qwen_vl_interface = get_vlm_model(config=self.config)
+        from vggt.models.vggt import VGGT
+
         # align cross_attention_dim to VLM hidden_size at runtime
         self.config.framework.action_model.diffusion_model_cfg.cross_attention_dim = (
             self.qwen_vl_interface.model.config.hidden_size
@@ -129,10 +129,12 @@ class ABot_M0(baseframework):
         # only ever read `action_horizon` here.
         self.action_horizon = int(self.config.framework.action_model.action_horizon)
 
-        # optional, TODO: pip install -e path_to_vggt (https://github.com/facebookresearch/vggt)
-
-        # from vggt.models.vggt import VGGT
-        self.spatial_model = spatial_model = VGGT.from_pretrained("facebook/VGGT-1B")
+        vggt_default_path = "/root/tianyi/starVLA/playground/Pretrained_models/facebook/VGGT-1B"
+        vggt_model_id = os.getenv(
+            "VGGT_MODEL",
+            vggt_default_path if os.path.isdir(vggt_default_path) else "facebook/VGGT-1B",
+        )
+        self.spatial_model = spatial_model = VGGT.from_pretrained(vggt_model_id)
         hidden_size = self.qwen_vl_interface.model.config.hidden_size
         self.spatial_projector = nn.Linear(2048, hidden_size)
         self.fuser = CrossAttention(d_model=hidden_size, d_hidden=hidden_size, kv_dim=hidden_size)

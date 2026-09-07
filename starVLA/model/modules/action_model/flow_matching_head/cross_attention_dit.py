@@ -274,11 +274,30 @@ class DiT(ModelMixin, ConfigMixin):
 
         # Process through transformer blocks - single pass through the blocks
         hidden_states = hidden_states.contiguous()
-        encoder_hidden_states = encoder_hidden_states.contiguous()
+        layerwise_conditions = isinstance(encoder_hidden_states, (list, tuple))
+        if layerwise_conditions:
+            expected_conditions = sum(
+                not (idx % 2 == 1 and self.config.interleave_self_attention)
+                for idx in range(len(self.transformer_blocks))
+            )
+            if len(encoder_hidden_states) != expected_conditions:
+                raise ValueError(
+                    f"Expected {expected_conditions} layer-wise conditions, "
+                    f"got {len(encoder_hidden_states)}"
+                )
+            encoder_hidden_states = [condition.contiguous() for condition in encoder_hidden_states]
+            if isinstance(encoder_attention_mask, (list, tuple)) and len(encoder_attention_mask) != expected_conditions:
+                raise ValueError(
+                    f"Expected {expected_conditions} layer-wise attention masks, "
+                    f"got {len(encoder_attention_mask)}"
+                )
+        else:
+            encoder_hidden_states = encoder_hidden_states.contiguous()
 
         all_hidden_states = [hidden_states]
 
         # Process through transformer blocks
+        condition_idx = 0
         for idx, block in enumerate(self.transformer_blocks):
             if idx % 2 == 1 and self.config.interleave_self_attention:
                 hidden_states = block(
@@ -289,13 +308,20 @@ class DiT(ModelMixin, ConfigMixin):
                     temb=temb,
                 )
             else:
+                condition = encoder_hidden_states[condition_idx] if layerwise_conditions else encoder_hidden_states
+                condition_mask = (
+                    encoder_attention_mask[condition_idx]
+                    if layerwise_conditions and isinstance(encoder_attention_mask, (list, tuple))
+                    else encoder_attention_mask
+                )
                 hidden_states = block(
                     hidden_states,
                     attention_mask=None,
-                    encoder_hidden_states=encoder_hidden_states,
-                    encoder_attention_mask=encoder_attention_mask,
+                    encoder_hidden_states=condition,
+                    encoder_attention_mask=condition_mask,
                     temb=temb,
                 )
+                condition_idx += 1
             all_hidden_states.append(hidden_states)
 
         # Output processing

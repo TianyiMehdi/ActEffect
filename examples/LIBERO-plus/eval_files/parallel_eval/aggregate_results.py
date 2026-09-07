@@ -2,6 +2,7 @@ import argparse
 import glob
 import json
 import os
+import sys
 
 parser = argparse.ArgumentParser(description="aggregate results")
 
@@ -26,7 +27,14 @@ for task_suite in task_suites:
                 overall_results[item]["total_count"] += results[item]["total_count"]
                 overall_results[item]["success_count"] += results[item]["success_count"]
 
+if overall_results["overall"]["total_count"] == 0:
+    print(f"No LIBERO-plus result JSON files found under {log_dir}", file=sys.stderr)
+    sys.exit(1)
+
 for category in overall_results:
+    if overall_results[category]["total_count"] == 0:
+        overall_results[category]["success_rate"] = 0.0
+        continue
     overall_results[category]["success_rate"] = float(overall_results[category]["success_count"]) / float(
         overall_results[category]["total_count"]
     )

@@ -1,5 +1,5 @@
 run_id: starvla
-run_root_dir: playground/Checkpoints
+run_root_dir: /root/tianyi/starVLA/playground/Checkpoints
 seed: 42
 wandb_entity: your_wandb_entity
 wandb_project: llavavla
@@ -9,7 +9,7 @@ version_id: "0.21"
 framework:
   name: QwenGR00T
   qwenvl:
-    base_vlm: ./playground/Pretrained_models/Qwen3-VL-4B-Instruct
+    base_vlm: /root/tianyi/starVLA/Pretrained_models/Qwen3-VL-4B-Instruct
     attn_implementation: flash_attention_2
     vl_hidden_dim: 2048
   action_model:
@@ -33,7 +33,7 @@ datasets:
 
   vla_data:
     dataset_py: lerobot_datasets
-    data_root_dir: playground/Datasets/LIBERO
+    data_root_dir: /root/tianyi/starVLA/playground/Datasets/LEROBOT_LIBERO_DATA
     data_mix: libero_all # libero_goal
     action_type: delta_qpos
     sequential_step_sampling: False

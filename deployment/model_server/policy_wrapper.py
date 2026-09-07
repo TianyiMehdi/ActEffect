@@ -42,11 +42,25 @@ class PolicyServerWrapper:
         device: str = "cuda",
         use_bf16: bool = False,
         unnorm_key: Optional[str] = None,
+        base_vlm_path: Optional[str] = None,
+        dino_model_path: Optional[str] = None,
     ) -> None:
         self._ckpt_path = str(ckpt_path)
 
         logging.info("PolicyServerWrapper: loading framework from %s", self._ckpt_path)
-        framework = baseframework.from_pretrained(self._ckpt_path)
+        config_overrides: Dict[str, Any] = {}
+        if base_vlm_path is not None:
+            config_overrides.setdefault("framework", {}).setdefault("qwenvl", {})[
+                "base_vlm"
+            ] = str(base_vlm_path)
+        if dino_model_path is not None:
+            config_overrides.setdefault("framework", {}).setdefault("dinov3", {})[
+                "model_path"
+            ] = str(dino_model_path)
+        framework = baseframework.from_pretrained(
+            self._ckpt_path,
+            config_overrides=config_overrides or None,
+        )
         if use_bf16:
             framework = framework.to(torch.bfloat16)
         framework = framework.to(device).eval()
@@ -67,11 +81,17 @@ class PolicyServerWrapper:
             raise ValueError(
                 f"PolicyServerWrapper: no action_horizon or future_action_window_size found in model config for {self._ckpt_path}"
             )
+        self._uses_state = int(action_model_cfg.get("state_dim", 0) or 0) > 0
+        vla_data_cfg = model_cfg.get("datasets", {}).get("vla_data", {})
         self._action_mode = str(
             model_cfg.get("datasets", {}).get("vla_data", {}).get("action_mode", "abs")
         )
         self._action_dim = int(action_model_cfg.get("action_dim", 0))
         self._state_dim = int(action_model_cfg.get("state_dim", 0))
+        self._multiview_pack = vla_data_cfg.get("pack_multiview", "none")
+        default_history = 4 if self._multiview_pack not in (None, "", "none", "None") else 0
+        self._policy_image_history = int(vla_data_cfg.get("policy_image_history", default_history))
+
         # Cache of PolicyNormProcessor instances per unnorm_key.
         # For single-dataset ckpts unnorm_key is auto-selected; for multi-dataset
         # ckpts clients must pass unnorm_key per request.
@@ -122,6 +142,9 @@ class PolicyServerWrapper:
             "action_chunk_size": self._action_chunk_size,
             "available_unnorm_keys": self._available_unnorm_keys,
             "default_unnorm_key": self._default_unnorm_key,
+            "multiview_pack": self._multiview_pack,
+            "policy_image_history": self._policy_image_history,
+            "uses_state": self._uses_state,
             "action_mode": self._action_mode,
             "action_dim": self._action_dim,
             "state_dim": self._state_dim,
@@ -132,6 +155,7 @@ class PolicyServerWrapper:
             proc = self._get_processor(self._default_unnorm_key)
             base["action_keys"] = proc.action_keys
             base["state_keys"] = proc.state_keys
+            base["uses_state"] = self._uses_state and bool(proc.state_keys)
         return base
 
     def predict_action(
@@ -162,6 +186,12 @@ class PolicyServerWrapper:
                     f"Pass one of {self._available_unnorm_keys}."
                 )
         proc = self._get_processor(effective_key)
+
+        if any("state" in example for example in examples):
+            examples = [dict(example) for example in examples]
+            for example in examples:
+                if "state" in example:
+                    example["state"] = proc.apply_state(np.asarray(example["state"], dtype=np.float32))
 
         out = self._framework.predict_action(examples=examples, **kwargs)
         normalized = np.asarray(out["normalized_actions"])  # (B, T, D)

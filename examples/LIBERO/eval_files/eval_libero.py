@@ -5,6 +5,7 @@ import math
 import os
 import pathlib
 import time
+from collections import deque
 
 import imageio
 import numpy as np
@@ -25,6 +26,34 @@ def _binarize_gripper_open(open_val: np.ndarray | float) -> np.ndarray:
     v = float(arr[0])
     bin_val = 1.0 - 2.0 * (v > 0.5)
     return np.asarray([bin_val], dtype=np.float32)
+
+
+def _pack_eval_multiview(primary_image: np.ndarray, wrist_image: np.ndarray, pack_mode: str) -> np.ndarray:
+    if pack_mode in ("primary_only", "primary", "first_view", "single_view"):
+        return primary_image
+    if pack_mode in ("horizontal_by_time", "horizontal"):
+        return np.concatenate([primary_image, wrist_image], axis=1)
+    if pack_mode in ("vertical_by_time", "vertical"):
+        return np.concatenate([primary_image, wrist_image], axis=0)
+    if pack_mode in ("none", "None", "", None):
+        return primary_image
+    raise ValueError(f"Unsupported multiview_pack for LIBERO eval: {pack_mode}")
+
+
+def _build_policy_image_history(
+    image_history: deque,
+    primary_image: np.ndarray,
+    wrist_image: np.ndarray,
+    history_len: int,
+    pack_mode: str,
+) -> list[np.ndarray]:
+    if pack_mode in ("none", "None", "", None):
+        return [primary_image, wrist_image]
+    fused_current = _pack_eval_multiview(primary_image, wrist_image, pack_mode)
+    image_history.append(fused_current)
+    while len(image_history) < history_len:
+        image_history.appendleft(fused_current.copy())
+    return list(image_history)
 
 
 @dataclasses.dataclass
@@ -57,6 +86,9 @@ class Args:
     post_process_action: bool = True
 
     job_name: str = "test"
+    image_history: int = -1
+    multiview_pack: str = "auto"
+    use_state: bool = True
 
 
 def eval_libero(args: Args) -> None:
@@ -93,6 +125,30 @@ def eval_libero(args: Args) -> None:
         port=args.port,
         unnorm_key=args.unnorm_key,
     )
+    server_meta = client_model.server_metadata
+    server_uses_state = bool(server_meta.get("uses_state", False))
+    eval_uses_state = bool(args.use_state and server_uses_state)
+    if args.use_state and not server_uses_state:
+        logging.warning("--args.use-state was set, but the policy server reports uses_state=False; state will not be sent.")
+    eval_multiview_pack = args.multiview_pack
+    inferred_singleview = "singleview" in str(args.pretrained_path).lower()
+    if eval_multiview_pack == "auto":
+        eval_multiview_pack = server_meta.get("multiview_pack", "none")
+        if eval_multiview_pack in (None, "", "none", "None") and inferred_singleview:
+            eval_multiview_pack = "primary_only"
+    eval_image_history = args.image_history
+    if eval_image_history < 0:
+        if inferred_singleview and eval_multiview_pack in ("primary_only", "primary", "first_view", "single_view"):
+            eval_image_history = 1
+        else:
+            eval_image_history = int(server_meta.get(
+                "policy_image_history",
+                4 if eval_multiview_pack not in ("none", "None", "", None) else 0,
+            ))
+    logging.info(
+        f"Policy image adapter: multiview_pack={eval_multiview_pack}, "
+        f"image_history={eval_image_history}, uses_state={eval_uses_state}"
+    )
 
     # Optional smoke-test cap (still useful for quick verification with -1 = full run).
     n_eval_tasks = num_tasks_in_suite if args.max_tasks <= 0 else min(args.max_tasks, num_tasks_in_suite)
@@ -126,6 +182,7 @@ def eval_libero(args: Args) -> None:
             t = 0
             replay_images = []
             full_actions = []
+            policy_image_history = deque(maxlen=max(eval_image_history, 1))
 
             logging.info(f"Starting episode {task_episodes + 1}...")
             step = 0
@@ -148,13 +205,17 @@ def eval_libero(args: Args) -> None:
                 # Save preprocessed image for replay video
                 replay_images.append(img)
 
+                gripper_qpos = np.asarray(obs["robot0_gripper_qpos"], dtype=np.float32).reshape(-1)
+                gripper_state = np.asarray([float(gripper_qpos.mean() > 0.0)], dtype=np.float32)
                 state = np.concatenate(
                     (
                         obs["robot0_eef_pos"],
                         _quat2axisangle(obs["robot0_eef_quat"]),
-                        obs["robot0_gripper_qpos"],
+                        gripper_state,
                     )
-                )
+                ).astype(np.float32)
+                if state.shape != (7,):
+                    raise ValueError(f"Expected LIBERO state shape (7,), got {state.shape}")
 
                 observation = {  #
                     "observation.primary": np.expand_dims(img, axis=0),  # (H, W, C), dtype=unit8, range(0-255)
@@ -163,11 +224,24 @@ def eval_libero(args: Args) -> None:
                     "instruction": [str(task_description)],
                 }
 
-                # align key with model API --> two images provided here --> check training
+                policy_images = _build_policy_image_history(
+                    policy_image_history,
+                    observation["observation.primary"][0],
+                    observation["observation.wrist_image"][0],
+                    eval_image_history,
+                    eval_multiview_pack,
+                )
+
                 example_dict = {
-                    "image": [observation["observation.primary"][0], observation["observation.wrist_image"][0]],
+                    "image": policy_images,
+                    "vggt_image": [
+                        observation["observation.primary"][0],
+                        observation["observation.wrist_image"][0],
+                    ],
                     "lang": observation["instruction"][0],
                 }
+                if eval_uses_state:
+                    example_dict["state"] = observation["observation.state"]
 
                 start_time = time.time()
 

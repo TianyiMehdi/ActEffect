@@ -55,6 +55,8 @@ class PolicyWarper:
         self.num_image_history = 0
 
         server_meta = self.client.get_server_metadata()
+        self.server_metadata = server_meta
+        self.uses_state = bool(server_meta.get("uses_state", False))
         print(f"*** policy_setup: {policy_setup}, unnorm_key: {unnorm_key}, server_meta: {server_meta} ***")
 
     def _add_image_to_history(self, image: np.ndarray) -> None:
@@ -106,11 +108,12 @@ class PolicyWarper:
         state["right_hand"] = observations["state.right_hand"]  # (N, 1, 6)
         state["waist"] = observations["state.waist"]  # (N, 1, 3)
 
-        state = self.normalize_state(state)
         input_state = []
         for key in state.keys():
             input_state.append(state[key])
-        input_state = np.concatenate(input_state, axis=-1)
+        input_state = np.concatenate(input_state, axis=-1).astype(np.float32)
+        if self.uses_state and input_state.shape[-1] != 29:
+            raise ValueError(f"Expected raw Robocasa state last dim 29 before server transform, got {input_state.shape}")
 
         if task_description is not None:
             if task_description != self.task_description:
@@ -119,7 +122,7 @@ class PolicyWarper:
         # image: Image.Image = Image.fromarray(image)
 
         images = [[self._resize_image(img) for img in sample] for sample in images]  # (B, N_view, H, W, 3)
-        input_state = [input_s for input_s in input_state]  # B, state_dim*(sin, cos)
+        input_state = [input_s for input_s in input_state]  # B, state_history, raw_state_dim
 
         # prepare vla input
         examples = []
@@ -129,8 +132,9 @@ class PolicyWarper:
             example = {
                 "image": images[b],  # A list of multi-view images for a single sample
                 "lang": self._select_instruction(instructions, b),
-                "state": input_state[b],  # N_history, 58 #Hack BUG
             }
+            if self.uses_state:
+                example["state"] = input_state[b]
             examples.append(example)
 
         vla_input = {
