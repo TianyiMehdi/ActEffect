@@ -37,7 +37,10 @@ class WebsocketPolicyServer:
         logging.getLogger("websockets.server").setLevel(logging.INFO)
 
     def serve_forever(self) -> None:
-        asyncio.run(self.run())
+        try:
+            asyncio.run(self.run())
+        except KeyboardInterrupt:
+            logging.info("Policy server stopped by operator")
 
     async def run(self):
         async with websockets.asyncio.server.serve(

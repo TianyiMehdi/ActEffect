@@ -377,7 +377,10 @@ class PolicyNormProcessor:
 
     def apply_state(self, raw_state: np.ndarray) -> np.ndarray:
         """Apply the training-time state transform to raw env state."""
-        raw_state = np.asarray(raw_state, dtype=np.float32)
+        # msgpack decoding may return a read-only NumPy view. The training-time
+        # transform uses torch.from_numpy(), which requires writable backing
+        # memory to avoid undefined behavior if a downstream transform mutates it.
+        raw_state = np.array(raw_state, dtype=np.float32, copy=True)
         if not self._state_keys:
             return raw_state
         if raw_state.shape[-1] != sum(self._state_key_dims.get(k, 1) for k in self._state_keys):

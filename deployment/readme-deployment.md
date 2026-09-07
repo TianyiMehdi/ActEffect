@@ -1,6 +1,10 @@
 
 # Policy Server
 
+For the Gento workstation deployment, use
+[`WORKSTATION_DEPLOYMENT_ZH.md`](WORKSTATION_DEPLOYMENT_ZH.md). The command
+below is a legacy generic example and does not include the Gento safety gates.
+
 ## Start the server
 
 ```bash

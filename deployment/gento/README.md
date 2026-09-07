@@ -65,6 +65,13 @@ source files and must not be committed.
 
 ## Workstation preflight
 
+The current Gento workstation has a reproducible uv setup and Chinese runbook
+in `deployment/WORKSTATION_DEPLOYMENT_ZH.md`. Create/update the environment with:
+
+```bash
+bash deployment/setup_workstation_env.sh
+```
+
 `nvidia-smi`'s CUDA version describes driver capability; verify the CUDA build
 actually used by PyTorch and run a real model load:
 
@@ -105,14 +112,14 @@ silently call the robot enable/mode services.
 In the StarVLA GPU environment:
 
 ```bash
-export STARVLA_PYTHON=/path/to/starvla-env/bin/python
-export STARVLA_BASE_VLM_PATH=/path/to/Qwen3-VL-4B-Instruct-Action
-export STARVLA_DINO_MODEL_PATH=/path/to/dinov3-vits16-pretrain-lvd1689m
-export STARVLA_GPU=0
-
-bash deployment/gento/run_model_server.sh \
-  /path/to/gento_qwenoft_mip_dino_fdm_state15_h50_rel_50k/final_model/pytorch_model.pt
+bash deployment/gento/run_model_server.sh
 ```
+
+On this workstation the launcher defaults to `.venv`, GPU 0, the local Qwen
+and DINO directories, and
+`playground/checkpoints/x1-300/final_model/pytorch_model.pt`. The corresponding
+`STARVLA_*` environment variables and an explicit checkpoint argument remain
+available as overrides.
 
 The launcher performs one discarded synthetic inference before opening the
 WebSocket port. This is required because the first CUDA inference is much
@@ -129,10 +136,6 @@ firewall.
 In another terminal, source the robot's ROS and custom-message workspaces:
 
 ```bash
-export GENTO_ROS_SETUP=/opt/ros/<distro>/setup.bash
-export GENTO_MSGS_SETUP=/path/to/gento_ros_ws/install/setup.bash
-export GENTO_PYTHON=python3
-
 bash deployment/gento/run_robot_client.sh \
   --start-enabled \
   --snapshot-dir /tmp/gento_starvla_snapshot
@@ -150,7 +153,7 @@ After reviewing the logs and recorded action ranges, allow command publication:
 bash deployment/gento/run_robot_client.sh \
   --enable-commanding \
   --expected-checkpoint \
-  /path/to/gento_qwenoft_mip_dino_fdm_state15_h50_rel_50k/final_model/pytorch_model.pt
+  /home/vla/workspaces/phi_x1_teleop/ActEffect/playground/checkpoints/x1-300/final_model/pytorch_model.pt
 ```
 
 Commanding mode always starts with the policy OFF, but—matching gx-vla—it first

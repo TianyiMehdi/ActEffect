@@ -29,6 +29,13 @@ def _default_urdf_path() -> Path:
         pass
     if os.environ.get("MARVIN_WS"):
         candidates.append(Path(os.environ["MARVIN_WS"]) / "marvin_description" / DEFAULT_URDF_REL)
+    # Normal source-tree layout on the deployment workstation.  This fallback
+    # also makes offline validation independent of ROS environment setup.
+    candidates.append(
+        Path(__file__).resolve().parents[3]
+        / "gento_ros2_packages/marvin_description"
+        / DEFAULT_URDF_REL
+    )
     candidates.append(
         Path("/home/nvidia/gento_ros2_packages/marvin_description") / DEFAULT_URDF_REL
     )

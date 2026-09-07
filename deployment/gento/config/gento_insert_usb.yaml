@@ -23,7 +23,9 @@ robot:
   # gx-vla defaults: do not silently switch robot control mode at startup.
   auto_enable: false
   clock_drift_threshold_s: 0.05
-  max_joint_delta_per_step: 0.1
+  # Conservative first-real-robot limit: 0.02 rad (or m for waist lift) per
+  # 50 Hz step. Restore 0.1 only after the complete fixed-home/policy test.
+  max_joint_delta_per_step: 0.02
   max_feedback_age_s: 0.25
   max_camera_age_s: 0.5
   startup_timeout_s: 10.0
@@ -67,8 +69,8 @@ reset:
     gripper_R: 0.0
   ee_position_randomize:
     arms: [right]
-    offset_min_m: [-0.05, -0.05, -0.05]
-    offset_max_m: [0.00, 0.05, 0.05]
+    offset_min_m: [-0.07, -0.07, -0.05]
+    offset_max_m: [0.00, 0.07, 0.05]
     keep_orientation: true
     max_attempts: 16
   fixed_reset_joint_positions:

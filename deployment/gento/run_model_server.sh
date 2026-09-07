@@ -3,18 +3,24 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 STARVLA_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
-STARVLA_PYTHON="${STARVLA_PYTHON:-python}"
+STARVLA_PYTHON="${STARVLA_PYTHON:-${STARVLA_ROOT}/.venv/bin/python}"
 STARVLA_HOST="${STARVLA_HOST:-127.0.0.1}"
 STARVLA_PORT="${STARVLA_PORT:-10093}"
 STARVLA_GPU="${STARVLA_GPU:-0}"
+STARVLA_BASE_VLM_PATH="${STARVLA_BASE_VLM_PATH:-${STARVLA_ROOT}/playground/Pretrained_models/Qwen3-VL-4B-Instruct-Action}"
+STARVLA_DINO_MODEL_PATH="${STARVLA_DINO_MODEL_PATH:-${STARVLA_ROOT}/playground/Pretrained_models/dinov3-vits16-pretrain-lvd1689m}"
+DEFAULT_CHECKPOINT="${STARVLA_ROOT}/playground/checkpoints/x1-300/final_model/pytorch_model.pt"
 
-if [[ $# -lt 1 ]]; then
-    echo "Usage: bash deployment/gento/run_model_server.sh <checkpoint.pt>" >&2
+if [[ ! -x "${STARVLA_PYTHON}" ]]; then
+    echo "Python environment not found: ${STARVLA_PYTHON}" >&2
+    echo "Run: bash deployment/setup_workstation_env.sh" >&2
     exit 2
 fi
 
-CHECKPOINT="$1"
-shift
+CHECKPOINT="${1:-${DEFAULT_CHECKPOINT}}"
+if [[ $# -gt 0 ]]; then
+    shift
+fi
 if [[ ! -f "${CHECKPOINT}" ]]; then
     echo "Checkpoint not found: ${CHECKPOINT}" >&2
     exit 2
@@ -36,6 +42,12 @@ if [[ ! -f "${RUN_ROOT}/dataset_statistics.json" ]]; then
     echo "Missing dataset_statistics.json under ${RUN_ROOT}" >&2
     exit 2
 fi
+for MODEL_DIR in "${STARVLA_BASE_VLM_PATH}" "${STARVLA_DINO_MODEL_PATH}"; do
+    if [[ ! -d "${MODEL_DIR}" ]]; then
+        echo "Pretrained model directory not found: ${MODEL_DIR}" >&2
+        exit 2
+    fi
+done
 
 COMMAND=(
     "${STARVLA_PYTHON}"
@@ -46,12 +58,8 @@ COMMAND=(
     --use_bf16
     --warmup
 )
-if [[ -n "${STARVLA_BASE_VLM_PATH:-}" ]]; then
-    COMMAND+=(--base-vlm-path "${STARVLA_BASE_VLM_PATH}")
-fi
-if [[ -n "${STARVLA_DINO_MODEL_PATH:-}" ]]; then
-    COMMAND+=(--dino-model-path "${STARVLA_DINO_MODEL_PATH}")
-fi
+COMMAND+=(--base-vlm-path "${STARVLA_BASE_VLM_PATH}")
+COMMAND+=(--dino-model-path "${STARVLA_DINO_MODEL_PATH}")
 
 cd "${STARVLA_ROOT}"
-exec env -u DEBUG CUDA_VISIBLE_DEVICES="${STARVLA_GPU}" "${COMMAND[@]}" "$@"
+exec env -u DEBUG NO_ALBUMENTATIONS_UPDATE=1 CUDA_VISIBLE_DEVICES="${STARVLA_GPU}" "${COMMAND[@]}" "$@"

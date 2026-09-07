@@ -25,7 +25,7 @@ The model-specific comparison also uses gx-vla's
 | Camera order/ROI/topics | overhead, waist, wrist_right | Matched exactly |
 | State/action contract | Model-dependent in generic eval | Strictly validates StarVLA 15D state / 8D relative action |
 | Non-policy joints | Feedback-hold left arm, waist, and head | Matched; left gripper remains uncommanded |
-| Per-step clamp | 0.1 | Matched |
+| Per-step clamp | 0.1 | Conservative workstation first-run override: 0.02; restore 0.1 only after validation |
 | Chassis | Robot has `include_chassis: false` | Not commanded |
 | Auto-enable | Defaults false | Not invoked |
 | Eval rollout recording | Off: no `NewDatasetRecordConfig` | Not implemented/claimed |
@@ -43,9 +43,10 @@ action skipping. These do not change the trained observation/action meaning.
 - The StarVLA state is right positions + right gripper + right efforts. Smol's
   velocity-state switch is not applicable to this checkpoint.
 - `auto_enable` and action smoothing are both configured but off, as in gx-vla.
-- `ROS_DOMAIN_ID`, DDS discovery/RMW settings, firewall rules, robot calibration,
-  and the workstation's ROS setup paths must come from the actual deployment
-  machine.
+- The checked gx-vla workstation setup uses `ROS_DOMAIN_ID=27`; the StarVLA
+  launchers now use the same default while allowing an environment override.
+  DDS discovery/RMW settings, firewall rules, and robot calibration remain
+  site configuration.
 - Pinocchio plus the Gento URDF are needed for Cartesian reset jitter. If either
   is unavailable, the runtime logs the reason and uses the fixed copied home pose.
 - The supplied gx eval config has no active eval-output dataset section and no
