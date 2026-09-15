@@ -3,9 +3,10 @@ server:
   port: 10093
   unnorm_key: new_embodiment
   request_timeout_s: 1.0
-  # Replan before the 50-step chunk runs out. Returned actions corresponding
-  # to elapsed inference time are skipped instead of being executed late.
-  replan_interval_steps: 35
+  # Start the next inference when the queue has roughly one measured inference
+  # latency left, plus this 5-step (100 ms at 50 Hz) scheduling margin.
+  replan_safety_steps: 5
+  latency_ema_alpha: 0.2
   max_inference_latency_s: 0.9
   task: "Pull out the left‑side USB plug, then insert it into the right side."
 
@@ -32,11 +33,11 @@ robot:
   # Matches the existing gx-vla insert-usb evaluator (12000 seconds).
   episode_time_s: 12000
 
-# Same defaults as gx-vla. This block is live configuration, but smoothing is
-# deliberately OFF until enabled here.
+# Smooth only the transition between asynchronously planned action chunks.
+# Whole-trajectory EMA stays off to avoid adding lag during USB insertion.
 action_smoothing:
-  enabled: false
-  ema_alpha: 0.15
+  enabled: true
+  ema_alpha: null
   boundary_blend_steps: 8
   boundary_blend_curve: smoothstep
   excluded_action_names:
@@ -69,8 +70,8 @@ reset:
     gripper_R: 0.0
   ee_position_randomize:
     arms: [right]
-    offset_min_m: [-0.07, -0.07, -0.05]
-    offset_max_m: [0.00, 0.07, 0.05]
+    offset_min_m: [-0.05, -0.05, -0.05]
+    offset_max_m: [0.00, 0.05, 0.05]
     keep_orientation: true
     max_attempts: 16
   fixed_reset_joint_positions:

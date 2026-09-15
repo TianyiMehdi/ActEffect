@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import math
 import select
 import sys
 import termios
@@ -55,7 +56,8 @@ class ChunkPlanner:
         task: str,
         *,
         fps: float = 50,
-        replan_interval_steps: int = 35,
+        replan_safety_steps: int = 5,
+        latency_ema_alpha: float = 0.2,
         max_inference_latency_s: float = 0.9,
     ) -> None:
         self._client = client
@@ -66,11 +68,14 @@ class ChunkPlanner:
         self._actions: deque[dict[str, float]] = deque()
         self._generation = 0
         self._submitted_at: float | None = None
-        self._actions_since_request = 0
         self._fps = float(fps)
-        self._replan_interval_steps = int(replan_interval_steps)
+        self._replan_safety_steps = int(replan_safety_steps)
+        self._latency_ema_alpha = float(latency_ema_alpha)
+        self._latency_ema_s: float | None = None
         self._max_inference_latency_s = float(max_inference_latency_s)
         self._chunk_start = False
+        self._has_received_chunk = False
+        self._starvation_reported = False
         self.enabled = False
 
     def set_enabled(self, enabled: bool) -> None:
@@ -78,16 +83,41 @@ class ChunkPlanner:
             return
         self._generation += 1
         self._actions.clear()
-        self._actions_since_request = 0
         self._chunk_start = False
+        self._has_received_chunk = False
+        self._starvation_reported = False
         self.enabled = enabled
 
     def invalidate_actions(self) -> None:
         """Drop actions planned before a reset or intervention state change."""
         self._generation += 1
         self._actions.clear()
-        self._actions_since_request = 0
         self._chunk_start = False
+        self._has_received_chunk = False
+        self._starvation_reported = False
+
+    def _update_latency_estimate(self, latency_s: float) -> None:
+        if self._latency_ema_s is None:
+            self._latency_ema_s = float(latency_s)
+            return
+        alpha = self._latency_ema_alpha
+        self._latency_ema_s = (
+            (1.0 - alpha) * self._latency_ema_s + alpha * float(latency_s)
+        )
+
+    @property
+    def _prefetch_threshold_steps(self) -> int:
+        if self._latency_ema_s is None:
+            return 0
+        inference_steps = math.ceil(self._latency_ema_s * self._fps)
+        return inference_steps + self._replan_safety_steps
+
+    def _should_prefetch(self) -> bool:
+        if not self.enabled or self._future is not None:
+            return False
+        if not self._actions:
+            return True
+        return len(self._actions) <= self._prefetch_threshold_steps
 
     def poll(self, observation: dict[str, Any] | None) -> dict[str, float] | None:
         self._chunk_start = False
@@ -127,6 +157,7 @@ class ChunkPlanner:
                         f"inference result is too stale ({latency:.3f}s > "
                         f"{self._max_inference_latency_s:.3f}s)"
                     )
+                self._update_latency_estimate(latency)
                 skip = max(0, int(latency * self._fps))
                 if skip >= len(actions):
                     raise TimeoutError(
@@ -134,14 +165,18 @@ class ChunkPlanner:
                     )
                 self._actions.clear()
                 self._actions.extend(actions[skip:])
-                self._actions_since_request = 0
                 self._chunk_start = True
+                self._has_received_chunk = True
+                self._starvation_reported = False
                 logger.info(
                     "New action chunk: latency=%.3fs skipped=%d remaining=%d "
-                    "joint rel max=%.4frad gripper=[%.1f, %.1f]",
+                    "latency_ema=%.3fs prefetch_at=%d joint rel max=%.4frad "
+                    "gripper=[%.1f, %.1f]",
                     latency,
                     skip,
                     len(self._actions),
+                    self._latency_ema_s,
+                    self._prefetch_threshold_steps,
                     float(np.max(np.abs(relative[:, :7]))),
                     float(relative[:, 7].min()),
                     float(relative[:, 7].max()),
@@ -149,28 +184,32 @@ class ChunkPlanner:
 
         if not self.enabled:
             return None
-        if self._future is None and (
-            not self._actions
-            or self._actions_since_request >= self._replan_interval_steps
-        ):
-            if observation is None:
-                raise ValueError("an observation is required to start a new inference")
-            example = build_example(observation, self._task)
-            generation = self._generation
-            self._future_generation = generation
-            self._submitted_at = time.monotonic()
-            self._future = self._executor.submit(self._client.infer, example)
+        if self._should_prefetch():
+            # A future may have completed at the top of this same poll call. In
+            # that case the caller could not know an observation was needed;
+            # keep executing the fresh chunk and submit on the next 50 Hz tick.
+            if observation is not None:
+                example = build_example(observation, self._task)
+                generation = self._generation
+                self._future_generation = generation
+                self._submitted_at = time.monotonic()
+                self._future = self._executor.submit(self._client.infer, example)
         if self._actions:
-            self._actions_since_request += 1
             return self._actions.popleft()
+        if (
+            self._future is not None
+            and self._has_received_chunk
+            and not self._starvation_reported
+        ):
+            self._starvation_reported = True
+            logger.warning(
+                "Action queue starved while inference is pending; holding feedback position"
+            )
         return None
 
     @property
     def needs_observation(self) -> bool:
-        return self.enabled and self._future is None and (
-            not self._actions
-            or self._actions_since_request >= self._replan_interval_steps
-        )
+        return self._should_prefetch()
 
     @property
     def chunk_start(self) -> bool:
@@ -247,7 +286,8 @@ def run(
         client,
         config.task,
         fps=config.fps,
-        replan_interval_steps=config.replan_interval_steps,
+        replan_safety_steps=config.replan_safety_steps,
+        latency_ema_alpha=config.latency_ema_alpha,
         max_inference_latency_s=config.max_inference_latency_s,
     )
     bridge = GentoROSBridge(config, commanding=commanding)

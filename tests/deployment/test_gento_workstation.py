@@ -4,6 +4,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from dataclasses import replace
 from concurrent.futures import Future
+from threading import Event
 
 import cv2
 import numpy as np
@@ -28,6 +29,7 @@ from deployment.gento.ros_bridge import (
     GentoROSBridge,
     decode_crop_rgb,
 )
+from deployment.gento.shadow_infer import run_once as run_shadow_infer_once
 from deployment.gento.teleop import TeleopConfig, TeleopTakeover
 
 
@@ -56,8 +58,10 @@ def test_checked_in_gento_config_matches_training_contract() -> None:
     ]
     assert config.task == "Pull out the left‑side USB plug, then insert it into the right side."
     assert config.episode_time_s == 12000
-    assert config.action_smoothing.enabled is False
-    assert config.action_smoothing.ema_alpha == 0.15
+    assert config.replan_safety_steps == 5
+    assert config.latency_ema_alpha == 0.2
+    assert config.action_smoothing.enabled is True
+    assert config.action_smoothing.ema_alpha is None
     assert config.action_smoothing.boundary_blend_steps == 8
     assert config.teleop is not None and config.teleop.enabled
     assert config.reset is not None and config.reset.has_targets
@@ -387,6 +391,67 @@ def test_commanding_mode_requires_exact_checkpoint_handshake() -> None:
         run(_runtime_config(), commanding=True)
 
 
+def test_shadow_infer_is_one_shot_and_never_enables_commanding(
+    monkeypatch, tmp_path
+) -> None:
+    checkpoint = tmp_path / "pytorch_model.pt"
+    checkpoint.touch()
+    output_dir = tmp_path / "output"
+    events = []
+
+    class FakeClient:
+        metadata = {"ckpt_path": str(checkpoint)}
+
+        def __init__(self, *_args, **kwargs):
+            assert Path(kwargs["expected_checkpoint"]) == checkpoint
+            events.append("client_connected")
+
+        def infer(self, example):
+            assert example["state"].shape == (1, 15)
+            relative = np.zeros((50, 8), dtype=np.float32)
+            rows = action_rows(relative)
+            events.append("inferred")
+            return relative, rows
+
+        def close(self):
+            events.append("client_closed")
+
+    class FakeBridge:
+        def __init__(self, _config, *, commanding):
+            assert commanding is False
+            events.append("bridge_shadow")
+
+        def connect(self):
+            events.append("bridge_connected")
+
+        def get_observation(self):
+            return _observation()
+
+        def disconnect(self):
+            events.append("bridge_disconnected")
+
+    monkeypatch.setattr("deployment.gento.shadow_infer.GentoPolicyClient", FakeClient)
+    monkeypatch.setattr("deployment.gento.shadow_infer.GentoROSBridge", FakeBridge)
+
+    result_path = run_shadow_infer_once(
+        _runtime_config(),
+        expected_checkpoint=checkpoint,
+        output_dir=output_dir,
+    )
+
+    result = __import__("json").loads(result_path.read_text())
+    assert result["safety_mode"] == "shadow_read_only_no_command_publishers"
+    assert result["summary"]["shape"] == [50, 8]
+    assert events == [
+        "client_connected",
+        "bridge_shadow",
+        "bridge_connected",
+        "inferred",
+        "bridge_disconnected",
+        "client_closed",
+    ]
+
+
 class _FakeClient:
     def __init__(self) -> None:
         self.calls = 0
@@ -423,6 +488,56 @@ def test_chunk_planner_runs_inference_off_thread_and_emits_50_rows() -> None:
     finally:
         planner.close()
     assert client.closed
+
+
+def test_chunk_planner_prefetches_by_queue_depth_and_keeps_old_actions() -> None:
+    class BlockingClient(_FakeClient):
+        def __init__(self) -> None:
+            super().__init__()
+            self.started = Event()
+            self.release = Event()
+
+        def infer(self, example):
+            self.started.set()
+            assert self.release.wait(timeout=2)
+            return super().infer(example)
+
+    client = BlockingClient()
+    planner = ChunkPlanner(
+        client,
+        "task",
+        fps=50,
+        replan_safety_steps=5,
+        latency_ema_alpha=0.2,
+    )
+    planner.set_enabled(True)
+    planner._update_latency_estimate(0.2)
+    planner._actions.extend({"step": float(index)} for index in range(16))
+    try:
+        # 0.2 s * 50 Hz + 5 safety steps means prefetch at 15 remaining.
+        assert planner.needs_observation is False
+        assert planner.poll(None) == {"step": 0.0}
+        assert planner.needs_observation is True
+
+        # Submitting inference does not discard the old action queue.
+        assert planner.poll(_observation()) == {"step": 1.0}
+        assert client.started.wait(timeout=1)
+        assert planner.poll(None) == {"step": 2.0}
+        assert len(planner._actions) == 13
+    finally:
+        client.release.set()
+        planner.close()
+
+
+def test_chunk_planner_latency_estimate_is_an_ema() -> None:
+    client = _FakeClient()
+    planner = ChunkPlanner(client, "task", latency_ema_alpha=0.2)
+    try:
+        planner._update_latency_estimate(0.4)
+        planner._update_latency_estimate(0.6)
+        assert planner._latency_ema_s == pytest.approx(0.44)
+    finally:
+        planner.close()
 
 
 def test_chunk_planner_ignores_failure_from_invalidated_request() -> None:

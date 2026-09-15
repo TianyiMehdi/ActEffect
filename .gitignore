@@ -235,6 +235,7 @@ tmp
 
 */**/*.md
 */*.md
+!deployment/WORKSTATION_DEPLOYMENT_ZH.md
 !deployment/gento/README.md
 !deployment/gento/PARITY_AUDIT.md
 !examples/**/README.md

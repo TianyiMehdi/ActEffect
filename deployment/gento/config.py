@@ -60,7 +60,8 @@ class GentoConfig:
     max_camera_age_s: float = 0.5
     startup_timeout_s: float = 10.0
     request_timeout_s: float = 30.0
-    replan_interval_steps: int = 35
+    replan_safety_steps: int = 5
+    latency_ema_alpha: float = 0.2
     max_inference_latency_s: float = 0.9
     episode_time_s: float | None = None
     action_smoothing: ActionSmoothingConfig = field(default_factory=ActionSmoothingConfig)
@@ -97,8 +98,10 @@ class GentoConfig:
         ):
             if getattr(self, name) <= 0:
                 raise ValueError(f"{name} must be positive")
-        if not 1 <= self.replan_interval_steps < 50:
-            raise ValueError("replan_interval_steps must be in [1, 49]")
+        if not 0 <= self.replan_safety_steps < 50:
+            raise ValueError("replan_safety_steps must be in [0, 49]")
+        if not 0.0 < self.latency_ema_alpha <= 1.0:
+            raise ValueError("latency_ema_alpha must be in (0, 1]")
         if self.episode_time_s is not None and self.episode_time_s <= 0:
             raise ValueError("episode_time_s must be positive or null")
 
@@ -151,7 +154,8 @@ def load_config(path: str | Path) -> GentoConfig:
         unnorm_key=str(_required(server, "unnorm_key", "server")),
         task=str(_required(server, "task", "server")),
         request_timeout_s=float(server.get("request_timeout_s", 30.0)),
-        replan_interval_steps=int(server.get("replan_interval_steps", 35)),
+        replan_safety_steps=int(server.get("replan_safety_steps", 5)),
+        latency_ema_alpha=float(server.get("latency_ema_alpha", 0.2)),
         max_inference_latency_s=float(server.get("max_inference_latency_s", 0.9)),
         fps=float(_required(robot, "fps", "robot")),
         feedback_topic=str(_required(robot, "feedback_topic", "robot")),
