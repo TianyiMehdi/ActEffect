@@ -106,4 +106,14 @@ DATASET_NAMED_MIXTURES = {
             "gento_right_arm_video_fdm",
         ),
     ],
+    # This is already a cumulative merge of the 0831/0901 dataset and the
+    # 0902, 0904, and 0908 collections. Keep it as one dataset so the original
+    # 324 episodes are not sampled twice.
+    "gento_insert_usb_0831to0908_video_fdm": [
+        (
+            "gento_insert_usb_0831to0908_right_crop_mp4",
+            1.0,
+            "gento_right_arm_video_fdm",
+        ),
+    ],
 }

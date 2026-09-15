@@ -91,13 +91,25 @@ def setup_optimizer_and_scheduler(model, cfg) -> Tuple[torch.optim.Optimizer, to
         for group in optimizer.param_groups:
             logger.info(f"LR Group {group['name']}: lr={group['lr']}, num_params={len(group['params'])}")
 
+    # Optionally run the scheduler over only the remaining part of a resumed
+    # run. With ``lr_scheduler_start_step=50000`` and
+    # ``max_train_steps=150000``, for example, the cosine spans 100k updates
+    # while checkpoint/global-step numbering remains continuous.
+    scheduler_start_step = int(getattr(cfg.trainer, "lr_scheduler_start_step", 0) or 0)
+    if scheduler_start_step < 0 or scheduler_start_step >= cfg.trainer.max_train_steps:
+        raise ValueError(
+            "trainer.lr_scheduler_start_step must satisfy "
+            f"0 <= start < max_train_steps, got {scheduler_start_step} and {cfg.trainer.max_train_steps}."
+        )
+    scheduler_training_steps = cfg.trainer.max_train_steps - scheduler_start_step
+
     # Strip keys unknown to transformers' get_scheduler before passing kwargs.
     sched_kwargs = {k: v for k, v in cfg.trainer.scheduler_specific_kwargs.items()}
     lr_scheduler = get_scheduler(
         name=cfg.trainer.lr_scheduler_type,
         optimizer=optimizer,
         num_warmup_steps=cfg.trainer.num_warmup_steps,
-        num_training_steps=cfg.trainer.max_train_steps,
+        num_training_steps=scheduler_training_steps,
         scheduler_specific_kwargs=sched_kwargs,
     )
 
@@ -213,12 +225,25 @@ class VLATrainer(TrainerUtils):
 
     def _adjust_lr_scheduler_for_resume(self):
         """Adjust LR scheduler state after resuming from non-zero steps."""
+        scheduler_start_step = int(getattr(self.config.trainer, "lr_scheduler_start_step", 0) or 0)
+        if self.completed_steps < scheduler_start_step:
+            raise ValueError(
+                "Latest checkpoint precedes trainer.lr_scheduler_start_step (or no checkpoint was found): "
+                f"checkpoint step={self.completed_steps}, scheduler start={scheduler_start_step}."
+            )
+
         if self.completed_steps > 0:
-            logger.info(f"Adjusting LR scheduler for resume from step {self.completed_steps}")
-            for _ in range(self.completed_steps):
+            scheduler_completed_steps = self.completed_steps - scheduler_start_step
+            logger.info(
+                "Adjusting LR scheduler for resume: "
+                f"global step={self.completed_steps}, scheduler start={scheduler_start_step}, "
+                f"scheduler step={scheduler_completed_steps}"
+            )
+            for _ in range(scheduler_completed_steps):
                 self.lr_scheduler.step()
             logger.info(
-                f"LR scheduler adjusted to step {self.completed_steps}, current LR: {self.lr_scheduler.get_last_lr()}"
+                f"LR scheduler adjusted to step {scheduler_completed_steps}, "
+                f"current LR: {self.lr_scheduler.get_last_lr()}"
             )
 
     def _load_checkpoint(self, checkpoint_path):
