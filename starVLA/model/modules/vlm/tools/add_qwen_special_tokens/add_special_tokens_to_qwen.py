@@ -142,8 +142,8 @@ def parse_tokens(args) -> List[str]:
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Add special tokens to Qwen2.5-VL model and save to local directory.")
-    parser.add_argument("--model-id", default="Qwen/Qwen2.5-VL-3B-Instruct", help="HF Hub model ID or local path")
+    parser = argparse.ArgumentParser(description="Add special tokens to Qwen3-VL model and save to local directory.")
+    parser.add_argument("--model-id", default="Qwen/Qwen3-VL-4B-Instruct", help="HF Hub model ID or local path")
     parser.add_argument("--save-dir", required=True, help="Output directory to save")
     parser.add_argument("--tokens", default="", help="Comma-separated tokens, e.g., <loc_x>,<loc_y>")
     parser.add_argument("--tokens-file", help="Text file containing tokens to add (one per line)")
@@ -170,18 +170,11 @@ def main():
     print(f"[INFO] Loading model: {args.model_id}")
     tokenizer = AutoTokenizer.from_pretrained(args.model_id, trust_remote_code=True)
     tokenizer.padding_side = args.padding_side
-    # model = Qwen2_5_VLForConditionalGeneration.from_pretrained(
-    #     args.model_id,
-    #     torch_dtype="auto",
-    #     device_map="auto" if args.device == "auto" else None,
-    #     trust_remote_code=True,
-    # )
-
     model = Qwen3VLForConditionalGeneration.from_pretrained(
         args.model_id,
-        attn_implementation="flash_attention_2",
+        attn_implementation="sdpa",
         dtype=torch.bfloat16,
-        device_map="cuda",
+        device_map=args.device,
     )
     processor = AutoProcessor.from_pretrained(args.model_id, trust_remote_code=True)
     processor.tokenizer.padding_side = "left"
@@ -215,18 +208,5 @@ def main():
     print(f"[DEBUG] model.embed_size(after)   = {new_model_embed_size}")
 
 
-def start_debugpy_once():
-    """start debugpy once"""
-    import debugpy
-
-    if getattr(start_debugpy_once, "_started", False):
-        return
-    debugpy.listen(("0.0.0.0", 10092))
-    print("🔍 Waiting for VSCode attach on 0.0.0.0:10092 ...")
-    debugpy.wait_for_client()
-    start_debugpy_once._started = True
-
-
 if __name__ == "__main__":
-    start_debugpy_once()
     main()

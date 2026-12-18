@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import gc
 import json
 import math
 import os
@@ -49,16 +50,14 @@ class Sample:
     current_images: list[Image.Image]
     future_images: list[Image.Image]
     actions: np.ndarray
+    state: np.ndarray | None
 
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "--checkpoint",
-        default=(
-            "/root/tianyi/starVLA/playground/Checkpoints/libero/"
-            "libero_qwenoft_mip_dino_fdm_state7_100k/checkpoints/steps_60000_pytorch_model.pt"
-        ),
+        default="runs/libero/libero_acteffect_state_ccr/checkpoints/steps_60000_pytorch_model.pt",
     )
     parser.add_argument("--output-dir", default=None)
     parser.add_argument("--device", default="cuda:0")
@@ -66,6 +65,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--steps-per-episode", type=int, default=4)
     parser.add_argument("--visual-samples", type=int, default=8)
     parser.add_argument("--batch-size", type=int, default=8)
+    parser.add_argument(
+        "--include-policy-action",
+        action="store_true",
+        help="Load the full policy checkpoint and add the WM consequence of its predicted action.",
+    )
+    parser.add_argument("--policy-batch-size", type=int, default=1)
     parser.add_argument("--seed", type=int, default=20260829)
     return parser.parse_args()
 
@@ -138,6 +143,7 @@ def load_samples(cfg, episodes_per_suite: int, steps_per_episode: int) -> list[S
                             current_images=current_images,
                             future_images=future_images,
                             actions=actions,
+                            state=np.asarray(packed["state"], dtype=np.float32) if "state" in packed else None,
                         )
                     )
             except Exception as exc:
@@ -234,6 +240,39 @@ def predict_fdm(fdm, current, actions, device, batch_size: int):
             prediction = fdm(current_batch, action_batch, patch_indices=patches)
         predictions.append(prediction.float().cpu())
     return torch.cat(predictions)
+
+
+@torch.inference_mode()
+def predict_policy_actions(checkpoint: Path, samples: list[Sample], device: torch.device, batch_size: int):
+    """Return normalized policy actions in the same space as the dataset actions used by the WM."""
+    from starVLA.model.framework.base_framework import baseframework
+
+    print(f"Loading full policy for predicted-action intervention: {checkpoint}")
+    policy = baseframework.from_pretrained(str(checkpoint))
+    dtype = torch.bfloat16 if device.type == "cuda" else torch.float32
+    policy = policy.to(device=device, dtype=dtype).eval()
+
+    predictions = []
+    for start in range(0, len(samples), batch_size):
+        batch = samples[start : start + batch_size]
+        examples = []
+        for sample in batch:
+            example = {
+                "image": sample.current_images,
+                "lang": sample.language,
+            }
+            if sample.state is not None:
+                example["state"] = sample.state
+            examples.append(example)
+        output = policy.predict_action(examples=examples)
+        predictions.append(torch.from_numpy(np.asarray(output["normalized_actions"])).float())
+
+    actions = torch.cat(predictions)
+    del policy
+    gc.collect()
+    if device.type == "cuda":
+        torch.cuda.empty_cache()
+    return actions
 
 
 def mse_per_sample(prediction, target):
@@ -389,6 +428,9 @@ def save_intervention_plot(
 
     if len(visual_indices) < 2:
         return
+    if "fdm_policy" not in predictions:
+        print("Skipping predicted-action intervention row; rerun with --include-policy-action to generate it.")
+        return
 
     index = visual_indices[1]
     sample = samples[index]
@@ -397,19 +439,20 @@ def save_intervention_plot(
     true_future_feature = patch_change(future[index : index + 1, token_slice], current_tokens)[0]
     predicted_features = [
         patch_change(predictions[name][index : index + 1, token_slice], current_tokens)[0]
-        for name in ("fdm_true", "fdm_negated", "fdm_zero")
+        for name in ("fdm_true", "fdm_policy", "fdm_negated", "fdm_zero")
     ]
     change_vmax = float(np.quantile(np.concatenate([true_future_feature, *predicted_features]), 0.98))
     panels = [
         (np.asarray(sample.current_images[view]), "Current Frame", None),
         (np.asarray(sample.future_images[view]), "Future Frame (t+8)", None),
         (true_future_feature.reshape(side, side), "True Feature Change", change_vmax),
-        (predicted_features[0].reshape(side, side), "CWM: true action", change_vmax),
-        (predicted_features[1].reshape(side, side), "CWM: negated action", change_vmax),
-        (predicted_features[2].reshape(side, side), "CWM: zero action", change_vmax),
+        (predicted_features[0].reshape(side, side), "WM: true action", change_vmax),
+        (predicted_features[1].reshape(side, side), "WM: predicted action", change_vmax),
+        (predicted_features[2].reshape(side, side), "WM: negated action", change_vmax),
+        (predicted_features[3].reshape(side, side), "WM: zero action", change_vmax),
     ]
 
-    fig, axes = plt.subplots(1, 6, figsize=(18, 3.2), squeeze=False)
+    fig, axes = plt.subplots(1, 7, figsize=(25, 3.6), squeeze=False)
     for axis, (panel, title, vmax) in zip(axes[0], panels):
         axis.imshow(
             panel,
@@ -418,10 +461,11 @@ def save_intervention_plot(
             vmax=vmax,
             interpolation="nearest" if vmax is not None else None,
         )
-        axis.set_title(title, fontsize=17, fontfamily="STIXGeneral")
+        axis.set_title(title, fontsize=25, fontfamily="STIXGeneral")
         axis.axis("off")
     fig.tight_layout(pad=0.4, w_pad=0.35)
     fig.savefig(output_dir / "action_interventions_row2_features.png", dpi=200, bbox_inches="tight")
+    fig.savefig(output_dir / "action_interventions_row2_features.pdf", bbox_inches="tight")
     plt.close(fig)
 
 
@@ -512,6 +556,9 @@ def main():
     print("Collecting deterministic episode samples...")
     samples = load_samples(cfg, args.episodes_per_suite, args.steps_per_episode)
     print(f"Collected {len(samples)} samples from {len(set((s.suite, s.episode) for s in samples))} episodes")
+    policy_actions = None
+    if args.include_policy_action:
+        policy_actions = predict_policy_actions(checkpoint, samples, device, args.policy_batch_size)
     dino, fdm, compatibility = build_models(cfg, checkpoint, device)
     print("Strict DINO/FDM checkpoint loading passed:", compatibility)
 
@@ -537,6 +584,12 @@ def main():
         "fdm_shuffled": shuffled_actions,
         "fdm_negated": -actions,
     }
+    if policy_actions is not None:
+        if policy_actions.shape != actions.shape:
+            raise ValueError(
+                f"Policy/dataset action shape mismatch: {tuple(policy_actions.shape)} vs {tuple(actions.shape)}"
+            )
+        action_variants["fdm_policy"] = policy_actions
     predictions = {
         name: predict_fdm(fdm, current, variant, device, args.batch_size)
         for name, variant in action_variants.items()

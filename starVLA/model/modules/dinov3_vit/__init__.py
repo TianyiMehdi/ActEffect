@@ -1,4 +1,4 @@
-"""Local DINOv3 ViT components used by PhiWAM_AGRA."""
+"""Local DINOv3 ViT components used by ActEffect."""
 
 from .configuration_dinov3_vit import DINOv3ViTConfig
 from .modeling_dinov3_vit import DINOv3ViTModel, DINOv3ViTPreTrainedModel

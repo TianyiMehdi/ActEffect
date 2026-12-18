@@ -43,10 +43,7 @@ from starVLA.dataloader.gr00t_lerobot.registry import DATASET_NAMED_MIXTURES
 from starVLA.dataloader.lerobot_datasets import make_LeRobotSingleDataset
 
 
-CHECKPOINT = (
-    "/root/tianyi/starVLA/playground/Checkpoints/robocasa/"
-    "robocasa_qwenoft_mip_dino_fdm_state58_200k/checkpoints/steps_180000_pytorch_model.pt"
-)
+CHECKPOINT = "runs/robocasa/robocasa_acteffect_ccr/checkpoints/steps_120000_pytorch_model.pt"
 
 
 def parse_args():

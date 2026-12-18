@@ -55,8 +55,7 @@ freeze_module_list=${freeze_module_list:-''}
 run_root_dir=${run_root_dir:-/root/tianyi/starVLA/playground/Checkpoints/robocasa}
 run_id=${run_id:-robocasa_qwenoft_gr1_200k}
 
-export WANDB_MODE=${WANDB_MODE:-online}
-export WANDB_API_KEY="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"
+export WANDB_MODE=${WANDB_MODE:-offline}
 wandb_entity=${wandb_entity:-mehdizhang2-tsinghua-university}
 wandb_project=${wandb_project:-WAM}
 

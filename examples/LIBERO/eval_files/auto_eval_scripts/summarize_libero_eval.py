@@ -3,10 +3,10 @@
 
 Usage examples:
   python examples/LIBERO/eval_files/auto_eval_scripts/summarize_libero_eval.py \
-    /root/tianyi/starVLA/playground/Checkpoints/libero/libero_phiwam_agra
+    runs/libero/libero_acteffect_state_ccr
 
   python examples/LIBERO/eval_files/auto_eval_scripts/summarize_libero_eval.py \
-    /root/tianyi/starVLA/playground/Checkpoints/libero/libero_phiwam_agra/checkpoints/steps_40000_pytorch_model.pt
+    runs/libero/libero_acteffect_state_ccr/checkpoints/steps_40000_pytorch_model.pt
 """
 
 from __future__ import annotations

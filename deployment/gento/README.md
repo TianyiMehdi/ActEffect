@@ -37,7 +37,7 @@ Copy the whole checkpoint run directory, not only `pytorch_model.pt`, because
 the server also reads `config.full.yaml` and `dataset_statistics.json`:
 
 ```text
-gento_qwenoft_mip_dino_fdm_state15_h50_rel_50k/
+<run_id>/
 ├── config.full.yaml
 ├── dataset_statistics.json
 └── final_model/pytorch_model.pt
@@ -47,21 +47,11 @@ The saved config contains absolute paths from the training machine. Copy the
 Qwen base model and DINOv3 model too, then set their new workstation paths with
 `STARVLA_BASE_VLM_PATH` and `STARVLA_DINO_MODEL_PATH`.
 
-The current development tree contains many unrelated experiments. Do not use
-`git add .` for this deployment commit. At minimum, the clean workstation
-checkout must contain these source changes:
-
-- `deployment/gento/`;
-- the state-normalizing policy-server changes under `deployment/model_server/`;
-- `examples/RealRobot/deploy_files/gento_action_adapter.py` and the real-robot
-  data registry under `examples/RealRobot/train_files/data_registry/`;
-- `QwenOFTMIPDINOFDM.py`, `DINOFeatureDynamics.py`, the DINOv3 ViT module, and
-  the `GR00TMIPActionHead` implementation;
-- the portable checkpoint/config changes in `base_framework.py` and
-  `share_tools.py`.
-
-Generated `__pycache__` files and the repository-root `core` dump are not
-source files and must not be committed.
+Use the same framework implementation and action conventions that produced the
+checkpoint. This checkout supports `ActEffect` and the retained StarVLA baselines.
+For a checkpoint trained with a retired experimental framework, use its original
+code revision. Changing the framework name in a saved config can invalidate the
+checkpoint and its action semantics.
 
 ## Workstation preflight
 

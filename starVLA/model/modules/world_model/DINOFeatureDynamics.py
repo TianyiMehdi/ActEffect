@@ -1,12 +1,9 @@
-"""Lightweight DINO-token dynamics predictor for PhiWAM FDM training."""
+"""Lightweight DINO-token dynamics predictor for ActEffect training."""
 
 from __future__ import annotations
 
-from typing import Dict, Tuple
-
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
 
 
 class _ResidualAttentionBlock(nn.Module):
@@ -146,106 +143,3 @@ def fdm_distance_per_sample(
         scale = target_tokens.float().var(dim=(-1, -2), unbiased=False).clamp_min(eps)
         distance = distance / scale
     return distance
-
-
-def _soft_rank(better: torch.Tensor, worse: torch.Tensor, *, margin: float, tau: float) -> torch.Tensor:
-    if tau <= 0:
-        raise ValueError(f"rank temperature must be positive, got {tau}")
-    return F.softplus((better - worse + float(margin)) / float(tau)).mean()
-
-
-def pacer_dynamics_loss(
-    d_gt: torch.Tensor,
-    d_neg: torch.Tensor = None,
-    d_hard: torch.Tensor = None,
-    *,
-    neg_weight: float = 0.5,
-    neg_margin: float = 0.1,
-    neg_tau: float = 0.5,
-    hard_weight: float = 0.5,
-    hard_margin: float = 0.02,
-    hard_tau: float = 0.5,
-) -> Tuple[torch.Tensor, Dict[str, torch.Tensor]]:
-    """Train FDM only on recorded actions and data-supported negative actions."""
-    total = d_gt.mean()
-    metrics = {"fdm_dyn": d_gt.mean().detach()}
-
-    if d_neg is not None:
-        rank_neg = _soft_rank(d_gt, d_neg, margin=neg_margin, tau=neg_tau)
-        total = total + float(neg_weight) * rank_neg
-        metrics["fdm_loss_neg"] = rank_neg.detach()
-        metrics["fdm_dist_neg"] = d_neg.mean().detach()
-        metrics["fdm_sensitivity"] = (d_neg.mean() / d_gt.mean().clamp_min(1e-8)).detach()
-
-    if d_hard is not None:
-        rank_hard = _soft_rank(d_gt, d_hard, margin=hard_margin, tau=hard_tau)
-        total = total + float(hard_weight) * rank_hard
-        metrics["fdm_loss_hard"] = rank_hard.detach()
-        metrics["fdm_dist_hard"] = d_hard.mean().detach()
-        metrics["fdm_sensitivity_hard"] = (d_hard.mean() / d_gt.mean().clamp_min(1e-8)).detach()
-
-    metrics["fdm_branch_loss"] = total.detach()
-    return total, metrics
-
-
-def pacer_feedback_loss(
-    d_stage1: torch.Tensor,
-    d_stage0: torch.Tensor,
-    d_direct: torch.Tensor = None,
-    *,
-    match_weight: float = 1.0,
-    rank_weight: float = 1.0,
-    rank_margin: float = 0.0,
-    rank_tau: float = 0.5,
-    use_stage0_direct: bool = True,
-) -> Tuple[torch.Tensor, Dict[str, torch.Tensor]]:
-    """Policy-side FDM feedback; FDM weights are frozen by the caller."""
-    match = d_stage1.mean()
-    total = float(match_weight) * match
-    metrics = {
-        "feedback_match": match.detach(),
-        "fdm_dist_stage1": d_stage1.mean().detach(),
-        "fdm_dist_stage0": d_stage0.mean().detach(),
-        "order_stage1_stage0": (d_stage1 < d_stage0).float().mean().detach(),
-    }
-
-    rank_s1_s0 = _soft_rank(d_stage1, d_stage0.detach(), margin=rank_margin, tau=rank_tau)
-    total = total + float(rank_weight) * rank_s1_s0
-    metrics["feedback_rank_stage1_stage0"] = rank_s1_s0.detach()
-    metrics["feedback_saturation"] = ((d_stage1 - d_stage0) / float(rank_tau) < -3.0).float().mean().detach()
-
-    if d_direct is not None:
-        metrics["fdm_dist_direct"] = d_direct.mean().detach()
-        metrics["order_stage0_direct"] = (d_stage0 < d_direct).float().mean().detach()
-        if use_stage0_direct:
-            rank_s0_dir = _soft_rank(d_stage0, d_direct.detach(), margin=rank_margin, tau=rank_tau)
-            total = total + float(rank_weight) * rank_s0_dir
-            metrics["feedback_rank_stage0_direct"] = rank_s0_dir.detach()
-
-    metrics["feedback_loss"] = total.detach()
-    return total, metrics
-
-
-def mip_fdm_loss(
-    pred_stage0: torch.Tensor,
-    pred_stage1: torch.Tensor,
-    target_tokens: torch.Tensor,
-    *,
-    stage0_weight: float = 0.25,
-    rank_weight: float = 0.1,
-    rank_margin: float = 0.05,
-    rank_tau: float = 0.1,
-) -> Tuple[torch.Tensor, Dict[str, torch.Tensor]]:
-    """MIP FDM objective: reconstruction plus stage1-better-than-stage0 ranking."""
-    d0 = fdm_distance_per_sample(pred_stage0, target_tokens)
-    d1 = fdm_distance_per_sample(pred_stage1, target_tokens)
-    stage0 = d0.mean()
-    stage1 = d1.mean()
-    rank = _soft_rank(d1, d0.detach(), margin=rank_margin, tau=rank_tau)
-    total = stage1 + float(stage0_weight) * stage0 + float(rank_weight) * rank
-    return total, {
-        "fdm_loss": total,
-        "fdm_loss_stage0": stage0,
-        "fdm_loss_stage1": stage1,
-        "fdm_rank": rank,
-    }

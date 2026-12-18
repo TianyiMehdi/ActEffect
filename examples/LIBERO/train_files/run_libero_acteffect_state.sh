@@ -10,20 +10,19 @@ NODE_RANK=${NODE_RANK:-0}
 MASTER_ADDR=${MASTER_ADDR:-127.0.0.1}
 MASTER_PORT=${MASTER_PORT:-29500}
 
-LDA_VENV=${LDA_VENV:-/root/tianyi/code/LDA-1B/.venv}
-STARVLA_ROOT=${STARVLA_ROOT:-/root/tianyi/code/starVLA}
+ACTEFFECT_ROOT=${ACTEFFECT_ROOT:-${STARVLA_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)}}
+ACTEFFECT_VENV=${ACTEFFECT_VENV:-${LDA_VENV:-}}
 
-export HF_HOME=${HF_HOME:-/root/tianyi/.cache/huggingface}
-export HF_HUB_CACHE=${HF_HUB_CACHE:-/root/tianyi/.cache/huggingface/hub}
-export TMPDIR=${TMPDIR:-/root/tianyi/.cache/tmp/starvla_acteffect_state}
-export TRITON_CACHE_DIR=${TRITON_CACHE_DIR:-/root/tianyi/.cache/triton/starvla_acteffect_state}
-export TORCH_EXTENSIONS_DIR=${TORCH_EXTENSIONS_DIR:-/root/tianyi/.cache/torch_extensions/starvla_acteffect_state}
+export HF_HOME=${HF_HOME:-${ACTEFFECT_ROOT}/.cache/huggingface}
+export HF_HUB_CACHE=${HF_HUB_CACHE:-${HF_HOME}/hub}
+export TMPDIR=${TMPDIR:-${ACTEFFECT_ROOT}/.cache/tmp}
+export TRITON_CACHE_DIR=${TRITON_CACHE_DIR:-${ACTEFFECT_ROOT}/.cache/triton}
+export TORCH_EXTENSIONS_DIR=${TORCH_EXTENSIONS_DIR:-${ACTEFFECT_ROOT}/.cache/torch_extensions}
 mkdir -p "${HF_HUB_CACHE}" "${TMPDIR}" "${TRITON_CACHE_DIR}" "${TORCH_EXTENSIONS_DIR}"
 
-export PATH="${LDA_VENV}/bin:${PATH}"
-export PYTHONPATH="${STARVLA_ROOT}:${PYTHONPATH:-}"
+if [[ -n "${ACTEFFECT_VENV}" ]]; then export PATH="${ACTEFFECT_VENV}/bin:${PATH}"; fi
+export PYTHONPATH="${ACTEFFECT_ROOT}:${PYTHONPATH:-}"
 
-export NCCL_SOCKET_IFNAME=${NCCL_SOCKET_IFNAME:-eth0}
 export NCCL_DEBUG=${NCCL_DEBUG:-WARNING}
 export NCCL_BLOCKING_WAIT=${NCCL_BLOCKING_WAIT:-1}
 export NCCL_ASYNC_ERROR_HANDLING=${NCCL_ASYNC_ERROR_HANDLING:-1}
@@ -38,11 +37,11 @@ EVAL_INTERVAL=${EVAL_INTERVAL:-100}
 RESUME=${RESUME:-false}
 
 Framework_name=${Framework_name:-ActEffect}
-base_vlm=${base_vlm:-/root/tianyi/starVLA/playground/Pretrained_models/Qwen3-VL-4B-Instruct-Action}
-dino_model_path=${dino_model_path:-/root/tianyi/LDA-1B/playground/Pretrained_models/dinov3-vits16-pretrain-lvd1689m}
+base_vlm=${BASE_VLM:-${base_vlm:-}}
+dino_model_path=${DINO_MODEL_PATH:-${dino_model_path:-}}
 config_yaml=${config_yaml:-examples/LIBERO/train_files/starvla_acteffect_state_libero.yaml}
 
-data_root_dir=${data_root_dir:-/root/tianyi/starVLA/playground/Datasets/LEROBOT_LIBERO_DATA}
+data_root_dir=${DATA_ROOT_DIR:-${data_root_dir:-}}
 data_mix=${data_mix:-libero_all_video_fdm}
 
 action_dim=${action_dim:-7}
@@ -55,11 +54,10 @@ mip_action_stage1_weight=${mip_action_stage1_weight:-1.0}
 num_inference_timesteps=${num_inference_timesteps:-4}
 dino_input_size=${dino_input_size:-224,224}
 FDM_DYNAMICS_LOSS_WEIGHT=${FDM_DYNAMICS_LOSS_WEIGHT:-1.0}
-FDM_STAGE0_LOSS_WEIGHT=${FDM_STAGE0_LOSS_WEIGHT:-0.05}
-FDM_STAGE1_LOSS_WEIGHT=${FDM_STAGE1_LOSS_WEIGHT:-0.05}
-FDM_JOINT_RANK_LOSS_WEIGHT=${FDM_JOINT_RANK_LOSS_WEIGHT:-0.005}
-FDM_RANK_MARGIN=${FDM_RANK_MARGIN:-0.0}
-FDM_RANK_TAU=${FDM_RANK_TAU:-0.01}
+FEEDFORWARD_LOSS_WEIGHT=${FEEDFORWARD_LOSS_WEIGHT:-0.1}
+FDM_CCR_LOSS_WEIGHT=${FDM_CCR_LOSS_WEIGHT:-1.0}
+FDM_CCR_MARGIN=${FDM_CCR_MARGIN:-0.0}
+FDM_CCR_TEMPERATURE=${FDM_CCR_TEMPERATURE:-0.1}
 FDM_HIDDEN_DIM=${FDM_HIDDEN_DIM:-768}
 FDM_DEPTH=${FDM_DEPTH:-4}
 FDM_NUM_HEADS=${FDM_NUM_HEADS:-8}
@@ -69,17 +67,20 @@ FDM_MAX_PATCHES=${FDM_MAX_PATCHES:-2048}
 FDM_CONDITION_NUM_IMAGES=${FDM_CONDITION_NUM_IMAGES:-2}
 
 freeze_module_list=${freeze_module_list:-dino_model}
-run_root_dir=${run_root_dir:-/root/tianyi/starVLA/playground/Checkpoints/libero}
-run_id=${run_id:-libero_acteffect_state_v2}
+run_root_dir=${run_root_dir:-${ACTEFFECT_ROOT}/runs/libero}
+run_id=${run_id:-libero_acteffect_state_ccr}
 
-export WANDB_MODE=${WANDB_MODE:-online}
-export WANDB_API_KEY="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"
-wandb_entity=${wandb_entity:-mehdizhang2-tsinghua-university}
-wandb_project=${wandb_project:-WAM}
+export WANDB_MODE=${WANDB_MODE:-offline}
+wandb_entity=${wandb_entity:-}
+wandb_project=${wandb_project:-ActEffect}
 
-echo "=== StarVLA ActEffect LIBERO State ==="
-echo "STARVLA_ROOT: ${STARVLA_ROOT}"
-echo "LDA_VENV: ${LDA_VENV}"
+: "${base_vlm:?Set BASE_VLM to the Qwen3-VL checkpoint directory}"
+: "${dino_model_path:?Set DINO_MODEL_PATH to the DINOv3 checkpoint directory}"
+: "${data_root_dir:?Set DATA_ROOT_DIR to the LIBERO LeRobot dataset directory}"
+
+echo "=== ActEffect LIBERO State ==="
+echo "ACTEFFECT_ROOT: ${ACTEFFECT_ROOT}"
+echo "ACTEFFECT_VENV: ${ACTEFFECT_VENV}"
 echo "base_vlm: ${base_vlm}"
 echo "dino_model_path: ${dino_model_path}"
 echo "data_root_dir: ${data_root_dir}"
@@ -93,11 +94,10 @@ echo "MIP_STAGE0_WEIGHT: ${mip_action_stage0_weight}"
 echo "MIP_STAGE1_WEIGHT: ${mip_action_stage1_weight}"
 echo "DINO_INPUT_SIZE: ${dino_input_size}"
 echo "FDM_DYNAMICS_LOSS_WEIGHT: ${FDM_DYNAMICS_LOSS_WEIGHT}"
-echo "FDM_STAGE0_LOSS_WEIGHT: ${FDM_STAGE0_LOSS_WEIGHT}"
-echo "FDM_STAGE1_LOSS_WEIGHT: ${FDM_STAGE1_LOSS_WEIGHT}"
-echo "FDM_JOINT_RANK_LOSS_WEIGHT: ${FDM_JOINT_RANK_LOSS_WEIGHT}"
-echo "FDM_RANK_MARGIN: ${FDM_RANK_MARGIN}"
-echo "FDM_RANK_TAU: ${FDM_RANK_TAU}"
+echo "FEEDFORWARD_LOSS_WEIGHT: ${FEEDFORWARD_LOSS_WEIGHT}"
+echo "FDM_CCR_LOSS_WEIGHT: ${FDM_CCR_LOSS_WEIGHT}"
+echo "FDM_CCR_MARGIN: ${FDM_CCR_MARGIN}"
+echo "FDM_CCR_TEMPERATURE: ${FDM_CCR_TEMPERATURE}"
 echo "FDM_HIDDEN_DIM: ${FDM_HIDDEN_DIM}"
 echo "FDM_DEPTH: ${FDM_DEPTH}"
 echo "FDM_NUM_HEADS: ${FDM_NUM_HEADS}"
@@ -108,7 +108,7 @@ echo "NPROC_PER_NODE: ${NPROC_PER_NODE}"
 echo "MASTER: ${MASTER_ADDR}:${MASTER_PORT}"
 echo "RESUME: ${RESUME}"
 
-cd "${STARVLA_ROOT}"
+cd "${ACTEFFECT_ROOT}"
 
 export CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-$(seq -s, 0 $((NPROC_PER_NODE - 1)))}
 echo "CUDA_VISIBLE_DEVICES: ${CUDA_VISIBLE_DEVICES}"
@@ -161,13 +161,12 @@ accelerate launch \
   --framework.dinov3.model_path "${dino_model_path}" \
   --framework.dinov3.freeze_dino true \
   --framework.dinov3.input_size "[${dino_input_size}]" \
+  --framework.feedforward_loss_weight "${FEEDFORWARD_LOSS_WEIGHT}" \
   --framework.fdm.enabled true \
   --framework.fdm.dynamics_loss_weight "${FDM_DYNAMICS_LOSS_WEIGHT}" \
-  --framework.fdm.stage0_loss_weight "${FDM_STAGE0_LOSS_WEIGHT}" \
-  --framework.fdm.stage1_loss_weight "${FDM_STAGE1_LOSS_WEIGHT}" \
-  --framework.fdm.joint_rank_loss_weight "${FDM_JOINT_RANK_LOSS_WEIGHT}" \
-  --framework.fdm.rank_margin "${FDM_RANK_MARGIN}" \
-  --framework.fdm.rank_tau "${FDM_RANK_TAU}" \
+  --framework.fdm.ccr_loss_weight "${FDM_CCR_LOSS_WEIGHT}" \
+  --framework.fdm.ccr_margin "${FDM_CCR_MARGIN}" \
+  --framework.fdm.ccr_temperature "${FDM_CCR_TEMPERATURE}" \
   --framework.fdm.detach_dino true \
   --framework.fdm.hidden_dim "${FDM_HIDDEN_DIM}" \
   --framework.fdm.depth "${FDM_DEPTH}" \
@@ -202,6 +201,7 @@ accelerate launch \
   --trainer.learning_rate.qwen_vl_interface 1e-5 \
   --trainer.learning_rate.dino_projector 1e-4 \
   --trainer.learning_rate.fdm_predictor 1e-4 \
+  --trainer.learning_rate.feedforward_head 1e-4 \
   --trainer.learning_rate.action_model 1e-4 \
   --run_root_dir "${run_root_dir}" \
   --run_id "${run_id}" \

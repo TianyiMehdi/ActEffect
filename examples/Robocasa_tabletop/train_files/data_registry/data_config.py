@@ -42,7 +42,7 @@ class FourierGr1ArmsWaistDataConfig:
         ])
 
 
-class FourierGr1ArmsWaistLeWMDataConfig(FourierGr1ArmsWaistDataConfig):
+class FourierGr1ArmsWaistFDMDataConfig(FourierGr1ArmsWaistDataConfig):
     future_video_keys = ["future_video.ego_view"]
     future_observation_indices = [16]
 
@@ -55,18 +55,17 @@ class FourierGr1ArmsWaistLeWMDataConfig(FourierGr1ArmsWaistDataConfig):
         return modality_configs
 
 
-class FourierGr1ArmsWaistVideoFDMDataConfig(FourierGr1ArmsWaistLeWMDataConfig):
+class FourierGr1ArmsWaistVideoFDMDataConfig(FourierGr1ArmsWaistFDMDataConfig):
     observation_indices = [-3, -2, -1, 0]
 
 
-class FourierGr1ArmsWaistRolloutFDMDataConfig(FourierGr1ArmsWaistLeWMDataConfig):
+class FourierGr1ArmsWaistRolloutFDMDataConfig(FourierGr1ArmsWaistFDMDataConfig):
     observation_indices = [0]
     future_observation_indices = [4, 8, 12, 16]
 
 
 ROBOT_TYPE_CONFIG_MAP = {
     "fourier_gr1_arms_waist": FourierGr1ArmsWaistDataConfig(),
-    "fourier_gr1_arms_waist_lewm": FourierGr1ArmsWaistLeWMDataConfig(),
     "fourier_gr1_arms_waist_video_fdm": FourierGr1ArmsWaistVideoFDMDataConfig(),
     "fourier_gr1_arms_waist_rollout_fdm": FourierGr1ArmsWaistRolloutFDMDataConfig(),
 }
@@ -105,11 +104,6 @@ DATASET_NAMED_MIXTURES = {
         ("gr1_unified.PosttrainPnPNovelFromTrayToTieredshelfSplitA_GR1ArmsAndWaistFourierHands_1000", 1.0, "fourier_gr1_arms_waist"),
     ],
 }
-
-DATASET_NAMED_MIXTURES["fourier_gr1_unified_1000_lewm"] = [
-    (dataset_name, weight, "fourier_gr1_arms_waist_lewm")
-    for dataset_name, weight, _robot_type in DATASET_NAMED_MIXTURES["fourier_gr1_unified_1000"]
-]
 
 DATASET_NAMED_MIXTURES["fourier_gr1_unified_1000_video_fdm"] = [
     (dataset_name, weight, "fourier_gr1_arms_waist_video_fdm")

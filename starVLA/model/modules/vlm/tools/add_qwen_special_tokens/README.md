@@ -1,58 +1,16 @@
-# Qwen Special Token Addition Script
+# Prepare Qwen3-VL action tokens
 
-Quickly add new special tokens to Qwen/Qwen2.5-VL-3B-Instruct (or compatible models) and save them to a locally loadable directory.
+Skip this conversion if you already have the action-token checkpoint from the [installation instructions](../../../../../../README.md#installation). The script extends the vocabulary with [2,048 action tokens](fast_tokens.txt) and saves the model, tokenizer and processor together. ActEffect repeats the first token once per action step.
 
-## 运行
+Run from the repository root in the training environment.
 
 ```bash
-
-
-source_model_id=playground/Pretrained_models/Qwen3-VL-4B-Instruct-Fang
-target_model_id=playground/Pretrained_models/Qwen3-VL-4B-Instruct-Action
-fast_token_list=starVLA/model/modules/vlm/tools/add_qwen_special_tokens/fast_tokens.txt
-
-python starVLA/model/modules/vlm/tools/add_qwen_special_tokens/add_special_tokens_to_qwen.py \
-  --model-id ${source_model_id} \
-  --tokens-file ${fast_token_list} \
-  --save-dir ${target_model_id} \
-  --init-strategy normal
-  
+export BASE_VLM="$PWD/playground/Pretrained_models/Qwen3-VL-4B-Instruct-Action"
+tools_dir=starVLA/model/modules/vlm/tools/add_qwen_special_tokens
+python "$tools_dir/add_special_tokens_to_qwen.py" \
+  --model-id Qwen/Qwen3-VL-4B-Instruct \
+  --tokens-file "$tools_dir/fast_tokens.txt" \
+  --save-dir "$BASE_VLM" --init-strategy normal --device cuda
 ```
 
-`tokens.txt` example:
-```
-<loc_x>
-<loc_y>
-<bbox_start>
-<bbox_end>
-```
-
- 
-## Arguments
- 
-- --model-id: HF Hub model ID or an existing local model directory
-- --save-dir: Output directory
-- --tokens-file
-- --init-strategy: avg / normal / zero
-- --as-special / --no-as-special: Add as special tokens or regular tokens
-- --padding-side: left / right
-- --device: cpu / cuda / mps / auto
-
- 
-## Results
- 
-The saved directory contains:
- 
-- config.json / model.safetensors / tokenizer.*
-- added_token_id_map.json (records the mapping from newly added tokens to IDs)
-
- 
- 
-## Load
- 
-```python
-from transformers import AutoTokenizer, Qwen2_5_VLForConditionalGeneration
-tok = AutoTokenizer.from_pretrained("./qwen_vl_with_spatial", trust_remote_code=True)
-model = Qwen2_5_VLForConditionalGeneration.from_pretrained("./qwen_vl_with_spatial", torch_dtype="auto", trust_remote_code=True)
-print(tok.convert_tokens_to_ids("<loc_x>"))
-```
+Use a new output directory. Check `added_custom_token_id_map.json` for the token IDs. When evaluating a trained policy, use the same tokenizer and token order used during training.

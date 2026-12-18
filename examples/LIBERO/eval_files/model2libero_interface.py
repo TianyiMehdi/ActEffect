@@ -21,7 +21,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from deployment.model_server.tools.websocket_policy_client import WebsocketClientPolicy
-from examples.SimplerEnv.eval_files.adaptive_ensemble import AdaptiveEnsembler
+from examples.Robocasa_tabletop.eval_files.adaptive_ensemble import AdaptiveEnsembler
 
 
 class ModelClient:

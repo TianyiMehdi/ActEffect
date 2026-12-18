@@ -1,126 +1,46 @@
-# 🚀 LIBERO Evaluation
+# ActEffect on LIBERO
 
-This document provides instructions for reproducing our **experimental results** with LIBERO.  
-The evaluation process consists of two main parts:  
+Train one policy on Spatial, Object, Goal and Long, with equal sampling across the four suites. Use the [state-conditioned training command](../../README.md#training) or [run_libero_acteffect.sh](train_files/run_libero_acteffect.sh) for the variant without proprioception.
 
-1. Setting up the `LIBERO` environment and dependencies.  
-2. Running the evaluation by launching services in both `starVLA` and `LIBERO` environments.  
+## Dataset layout
 
-We have verified that this workflow runs successfully on both **NVIDIA A100** and **RTX 4090** GPUs.  
+The [download script](data_preparation.sh) prepares this layout under `$DEST/libero`. Each dataset needs its own [modality.json](train_files/modality.json) inside `meta/`.
 
-> 💡 **AMD GPU Support:** Community members have verified that starVLA also works on **AMD Instinct MI300X** GPUs with ROCm 6.4 — with zero source code changes. The only modification needed is setting `--framework.qwenvl.attn_implementation sdpa`. For a detailed setup guide and benchmark results, see [Issue #254](https://github.com/starVLA/starVLA/issues/254).
-
----
-
-
-## ⬇️ 0. Download Checkpoints
-
-
-We provide a collection of pretrained checkpoints on Hugging Face to make community evaluation easier: [🤗 StarVLA/bench-libero](https://huggingface.co/collections/StarVLA/bench-libero). Their corresponding results on LIBERO are summarized in the table below.
-
-### 📊 Experimental Results
-
-| Model               | Steps | Epochs | Spatial | Object | Goal | Long  | Avg   |
-|---------------------|-------|--------|---------|--------|------|-------|-------|
-| $\pi_0$+FAST | -     | -      | 96.4    | 96.8   | 88.6 | 60.2  | 85.5  |
-| OpenVLA-OFT | 175K  | 223    | 97.6    | 98.4   | 97.9 | 94.5  | 97.1  |
-| $\pi_0$             | -     | -      | 96.8    | 98.8   | 95.8 | 85.2  | 94.1  |
-| GR00T-N1.5 | 20K   | 203    | 92.0    | 92.0   | 86.0 | 76.0  | 86.5  |
-| **StarVLA-FAST (Qwen2.5-VL)** | 30K   | 9.54   | 97.3    | 97.2   | 96.1 | 90.2  | 95.2  |
-| **StarVLA-OFT (Qwen2.5-VL)**  | 30K   | 9.54   | 97.4    | 98.0   | 96.8 | 92.0  | 96.1  |
-| **StarVLA-π (Qwen2.5-VL)**    | 30K   | 9.54   | 98.2    | 99.2   | 95.6 | 88.4  | 95.4  |
-| **StarVLA-GR00T (Qwen2.5-VL)**| 30K   | 9.54   | 97.8    | 98.2   | 94.6 | 90.8  | 95.4  |
-| **StarVLA-FAST (Qwen3-VL)**   | 30K   | 9.54   | 97.3    | 97.4   | 96.3 | 90.6  | 95.4  |
-| **StarVLA-OFT (Qwen3-VL)**    | 30K   | 9.54   | 97.8    | 98.6   | 96.2 | 93.8  | 96.6  |
-| **StarVLA-π (Qwen3-VL)**      | 30K   | 9.54   | 98.8    | 99.6   | 95.8 | 88.4  | 95.7  |
-| **StarVLA-GR00T (Qwen3-VL)**  | 30K   | 9.54   | 97.8    | 98.8   | 97.4 | 92.0  | 96.5  |
-
-We train one policy for all 4 suites. All
-scores are averaged over 500 trials for each task suite (10 tasks × 50 episodes).
-
----
-
-
-## 📦 1. Environment Setup
-
-To set up the environment, please first follow the official [LIBERO repository](https://github.com/Lifelong-Robot-Learning/LIBERO) to install the base `LIBERO` environment.  
-
-⚠️ **Common issue:** LIBERO defaults to Python 3.8, but the syntax updates between 3.8 and 3.10 are substantial. **We verified that using Python 3.10 avoids many issues**. 
-
-
-Afterwards, inside the `LIBERO` environment, install the following dependencies:  
-
-```bash
-pip install tyro matplotlib mediapy websockets msgpack
-pip install numpy==1.24.4 mujoco==3.2.3
+```text
+$DATA_ROOT_DIR/
+├── libero_10_no_noops_1.0.0_lerobot/
+├── libero_goal_no_noops_1.0.0_lerobot/
+├── libero_object_no_noops_1.0.0_lerobot/
+└── libero_spatial_no_noops_1.0.0_lerobot/
 ```
 
----
+The [registry](train_files/data_registry/data_config.py) defines `libero_all_video_fdm`. Each sample pairs current primary and wrist images with the corresponding views eight steps later. The policy predicts eight 7-D actions.
 
-## 🚀 2. Evaluation Workflow
+## Evaluate
 
-The evaluation should be run **from the repository root** using **two separate terminals**, one for each environment:  
-
-- **starVLA environment**: runs the inference server.  
-- **LIBERO environment**: runs the simulation.  
-
-### Step 1. Start the server (starVLA environment)
-
-In the first terminal, activate the `starVLA` conda environment and run:  
+Start the [policy server](../../deployment/model_server/README.md) with a LIBERO checkpoint. In a separate Python 3.10 environment, install [LIBERO](https://github.com/Lifelong-Robot-Learning/LIBERO) and its simulator dependencies. Run from the ActEffect repository root.
 
 ```bash
-bash examples/LIBERO/eval_files/run_policy_server.sh
+python -m pip install tyro matplotlib imageio imageio-ffmpeg tqdm websockets==15.0.1 msgpack
+export LIBERO_HOME=/path/to/LIBERO
+export CKPT="$PWD/runs/libero/libero_acteffect_state_ccr/checkpoints/steps_60000_pytorch_model.pt"
+
+for suite in libero_spatial libero_object libero_goal libero_10; do
+  TASK_SUITE_NAME="$suite" NUM_TRIALS_PER_TASK=50 VIDEO_OUT_PATH="$PWD/results/libero/$suite" \
+    bash examples/LIBERO/eval_files/run_libero_acteffect.sh
+done
 ```
 
-⚠️ **Note:** Please ensure that you specify the correct checkpoint path in `examples/LIBERO/eval_files/run_policy_server.sh`  
+On first import, LIBERO may prompt for a dataset location. Complete that initialization before launching unattended jobs. `libero_10` is the Long suite. Each suite has 10 tasks. The paper reports the mean of the four suite success rates.
 
+## Inspect predicted consequences
 
----
-
-### Step 2. Start the simulation (LIBERO environment)
-
-In the second terminal, activate the `LIBERO` conda environment and run:  
+Run the [analysis script](eval_files/analyze_fdm_checkpoint.py) in the training environment with the model paths and dataset in the saved configuration available. Start with a small sample.
 
 ```bash
-bash examples/LIBERO/eval_files/eval_libero.sh
-```
-⚠️ **Note:** Please ensure that you specify the correct checkpoint path in `eval_libero.sh` to load action unnormalization stats. 
-
-Also ensure the environment variables at the top of `eval_libero.sh` are correctly set.
-
-Finally, each result will also save a video for visualization, as shown below:
-
-![Example](example.gif)
-
----
-
-
-# 🚀 LIBERO Training
-
-## 📦 Step 0: Download the training dataset
-Download the datasets to the playground/Datasets/LEROBOT_LIBERO_DATA directory:
-- [LIBERO-spatial](https://huggingface.co/datasets/IPEC-COMMUNITY/libero_spatial_no_noops_1.0.0_lerobot)
-- [LIBERO-object](https://huggingface.co/datasets/IPEC-COMMUNITY/libero_object_no_noops_1.0.0_lerobot)
-- [LIBERO-goal](https://huggingface.co/datasets/IPEC-COMMUNITY/libero_goal_no_noops_1.0.0_lerobot)
-- [LIBERO-10](https://huggingface.co/datasets/IPEC-COMMUNITY/libero_10_no_noops_1.0.0_lerobot)
-
-And move `modality.json` to each `$LEROBOT_LIBERO_DATA/subset/meta/modality.json`.
-
-You could quickly prepare these by running:
-```bash
-# Set DEST to the directory where you want to store the data
-export DEST=/path/to/your/data/directory
-bash examples/LIBERO/data_preparation.sh
+python examples/LIBERO/eval_files/analyze_fdm_checkpoint.py \
+  --checkpoint "$CKPT" --episodes-per-suite 3 --steps-per-episode 4 \
+  --output-dir results/libero/consequences
 ```
 
-
-## 🚀 Step1: Start Training
-
-Most of the required training files have been organized in [train_files](train_files).  
-
-Please run the following command to start training:
-
-```bash
-bash examples/LIBERO/train_files/run_libero_train.sh
-```
-⚠️ **Note:** Please ensure that you specify the correct path in `examples/LIBERO/train_files/run_libero_train.sh`
+Add `--include-policy-action` to load the full policy and compare its actions with the interventions.

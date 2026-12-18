@@ -148,8 +148,3 @@ DATASET_NAMED_MIXTURES["libero_all_rollout_fdm"] = [
     (dataset_name, weight, "libero_franka_rollout_fdm")
     for dataset_name, weight, _robot_type in DATASET_NAMED_MIXTURES["libero_all"]
 ]
-
-DATASET_NAMED_MIXTURES["libero_all_phiwam"] = [
-    (dataset_name, weight, "libero_franka_rollout_fdm")
-    for dataset_name, weight, _robot_type in DATASET_NAMED_MIXTURES["libero_all"]
-]

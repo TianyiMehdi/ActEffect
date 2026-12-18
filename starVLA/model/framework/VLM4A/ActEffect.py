@@ -1,10 +1,10 @@
 # Copyright 2025 starVLA community. All rights reserved.
 # Licensed under the MIT License, Version 2.0 (the "License");
-"""Action-effect prediction framework.
+"""ActEffect policy with comparative consequence refinement.
 
-Qwen-VL action-token features and frozen DINOv3 features condition a MIP
-action head. During training, a DINO feature-dynamics model supervises the
-effect of the predicted action sequence on future observations.
+Action-query features produce a feedforward action proposal alongside the MIP
+coarse and refined proposals. A DINO feature-dynamics model is trained on
+demonstrated transitions and compares the proposals during policy training.
 """
 
 import sys
@@ -16,11 +16,6 @@ import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-
-try:
-    from torch.func import functional_call
-except ImportError:  # pragma: no cover - compatibility with older PyTorch
-    from torch.nn.utils.stateless import functional_call
 
 _workspace_root = Path(__file__).parent.parent.parent.parent.parent
 if str(_workspace_root) not in sys.path:
@@ -117,32 +112,20 @@ def _encode_dino(model, batch_images, device, output_dtype):
     return raw_dino_tokens, condition_tokens, patch_indices
 
 
-def _fdm_frozen(model, current_tokens, actions, *, patch_indices, horizon_index=None):
-    """Run FDM with detached parameters while preserving gradients to actions."""
-    detached_state = {name: parameter.detach() for name, parameter in model.fdm_predictor.named_parameters()}
-    detached_state.update({name: buffer.detach() for name, buffer in model.fdm_predictor.named_buffers()})
-    return functional_call(
-        model.fdm_predictor,
-        detached_state,
-        (current_tokens, actions),
-        {"patch_indices": patch_indices, "horizon_indices": horizon_index},
-    )
-
-
-def _compute_fdm_loss(model, action_output, actions_target, current_tokens, target_tokens, patch_indices):
+def _compute_fdm_loss(
+    model, action_output, feedforward_actions, actions_target, current_tokens, target_tokens, patch_indices
+):
     zero = action_output["loss"].new_zeros(())
     if not model.fdm_enabled or (
         model.fdm_dynamics_loss_weight <= 0
-        and model.fdm_stage0_loss_weight <= 0
-        and model.fdm_stage1_loss_weight <= 0
-        and model.fdm_joint_rank_loss_weight <= 0
+        and model.fdm_ccr_loss_weight <= 0
     ):
         return zero, {
             "fdm_loss": zero,
             "fdm_gt_loss": zero,
-            "fdm_stage0_loss": zero,
-            "fdm_stage1_loss": zero,
-            "fdm_rank_loss": zero,
+            "fdm_ccr_loss": zero,
+            "fdm_ccr_weight": zero,
+            "fdm_order_stage1_ref": zero,
         }
 
     missing = [key for key in ("pred_action_stage0", "pred_action_stage1") if key not in action_output]
@@ -151,6 +134,12 @@ def _compute_fdm_loss(model, action_output, actions_target, current_tokens, targ
 
     stage0_actions = action_output["pred_action_stage0"].float()
     stage1_actions = action_output["pred_action_stage1"].float()
+    feedforward_actions = feedforward_actions.float()
+    if feedforward_actions.shape != stage1_actions.shape or stage0_actions.shape != stage1_actions.shape:
+        raise ValueError(
+            "Feedforward, stage-0, and stage-1 actions must have matching shapes, got "
+            f"{tuple(feedforward_actions.shape)}, {tuple(stage0_actions.shape)}, {tuple(stage1_actions.shape)}"
+        )
     actions_target = actions_target.detach().to(device=stage1_actions.device, dtype=torch.float32)
     current_tokens = current_tokens.detach().to(device=stage1_actions.device, dtype=torch.float32)
     target_tokens = target_tokens.detach().to(device=stage1_actions.device, dtype=torch.float32)
@@ -178,19 +167,23 @@ def _compute_fdm_loss(model, action_output, actions_target, current_tokens, targ
     weights = weights / weights.sum().clamp_min(1e-8)
     total_loss = zero.float()
     gt_loss_total = zero.float()
-    stage0_loss_total = zero.float()
-    stage1_loss_total = zero.float()
-    rank_loss_total = zero.float()
+    ccr_loss_total = zero.float()
     distance_gt_total = zero.float()
     distance_stage0_total = zero.float()
+    distance_ff_total = zero.float()
+    distance_ref_total = zero.float()
     distance_stage1_total = zero.float()
     order_total = zero.float()
+    ccr_weight_total = zero.float()
+    reference_ff_total = zero.float()
+    action_order_total = zero.float()
     agreement_total = zero.float()
     metrics = {}
 
-    action_error_stage0 = (stage0_actions - actions_target).square().mean(dim=(-1, -2))
-    action_error_stage1 = (stage1_actions - actions_target).square().mean(dim=(-1, -2))
-    action_order = action_error_stage1 < action_error_stage0
+    with torch.no_grad():
+        action_error_stage0 = (stage0_actions - actions_target).square().mean(dim=(-1, -2))
+        action_error_ff = (feedforward_actions - actions_target).square().mean(dim=(-1, -2))
+        action_error_stage1 = (stage1_actions - actions_target).square().mean(dim=(-1, -2))
 
     for horizon_index in range(num_horizons):
         predictor_horizon = None if target_tokens.ndim == 3 else horizon_index
@@ -198,77 +191,69 @@ def _compute_fdm_loss(model, action_output, actions_target, current_tokens, targ
         weight = weights[horizon_index]
         predictor_kwargs = {"patch_indices": patch_indices, "horizon_indices": predictor_horizon}
 
-        # Real action supervision: this branch only updates the FDM.
+        # Demonstrated transitions train only the world model.
         prediction_gt = model.fdm_predictor(current_tokens, actions_target, **predictor_kwargs)
         distance_gt = fdm_distance_per_sample(prediction_gt, target)
         gt_loss = distance_gt.mean()
 
-        # Stage-0 consequence matching: detached FDM parameters, policy gradient only.
-        prediction_stage0_policy = _fdm_frozen(
-            model,
-            current_tokens,
-            stage0_actions,
-            patch_indices=patch_indices,
-            horizon_index=predictor_horizon,
-        )
-        distance_stage0 = fdm_distance_per_sample(prediction_stage0_policy, target)
-        stage0_loss = distance_stage0.mean()
+        # The auxiliary reference is selected per sample and is entirely stop-gradient.
+        with torch.no_grad():
+            distance_stage0 = fdm_distance_per_sample(
+                model.fdm_predictor(current_tokens, stage0_actions.detach(), **predictor_kwargs), target
+            )
+            distance_ff = fdm_distance_per_sample(
+                model.fdm_predictor(current_tokens, feedforward_actions.detach(), **predictor_kwargs), target
+            )
+            reference_is_ff = distance_ff < distance_stage0
+            distance_ref = torch.minimum(distance_stage0, distance_ff)
+            action_error_ref = torch.where(reference_is_ff, action_error_ff, action_error_stage0)
 
-        # Stage-1 consequence matching: detached FDM parameters, policy gradient only.
-        prediction_stage1_policy = _fdm_frozen(
-            model,
-            current_tokens,
-            stage1_actions,
-            patch_indices=patch_indices,
-            horizon_index=predictor_horizon,
+        # CCR updates the policy and world model only through the refined proposal.
+        distance_stage1 = fdm_distance_per_sample(
+            model.fdm_predictor(current_tokens, stage1_actions, **predictor_kwargs), target
         )
-        stage1_loss = fdm_distance_per_sample(prediction_stage1_policy, target).mean()
+        ccr_logit = (distance_stage1 - distance_ref + model.fdm_ccr_margin) / model.fdm_ccr_temperature
+        ccr_loss = model.fdm_ccr_temperature * F.softplus(ccr_logit).mean()
+        ccr_weight = torch.sigmoid(ccr_logit).mean()
 
-        # Joint rank: Stage-1 updates both policy and FDM. Stage-0 is a detached baseline.
-        prediction_stage1_rank = model.fdm_predictor(current_tokens, stage1_actions, **predictor_kwargs)
-        distance_stage1 = fdm_distance_per_sample(prediction_stage1_rank, target)
-        rank_loss = F.softplus(
-            (distance_stage1 - distance_stage0.detach() + model.fdm_rank_margin) / model.fdm_rank_tau
-        ).mean()
-
-        horizon_loss = (
-            model.fdm_dynamics_loss_weight * gt_loss
-            + model.fdm_stage0_loss_weight * stage0_loss
-            + model.fdm_stage1_loss_weight * stage1_loss
-            + model.fdm_joint_rank_loss_weight * rank_loss
-        )
+        horizon_loss = model.fdm_dynamics_loss_weight * gt_loss + model.fdm_ccr_loss_weight * ccr_loss
         total_loss = total_loss + weight * horizon_loss.float()
         gt_loss_total = gt_loss_total + weight * gt_loss.float()
-        stage0_loss_total = stage0_loss_total + weight * stage0_loss.float()
-        stage1_loss_total = stage1_loss_total + weight * stage1_loss.float()
-        rank_loss_total = rank_loss_total + weight * rank_loss.float()
+        ccr_loss_total = ccr_loss_total + weight * ccr_loss.float()
         distance_gt_total = distance_gt_total + weight * distance_gt.mean().float()
         distance_stage0_total = distance_stage0_total + weight * distance_stage0.mean().float()
+        distance_ff_total = distance_ff_total + weight * distance_ff.mean().float()
+        distance_ref_total = distance_ref_total + weight * distance_ref.mean().float()
         distance_stage1_total = distance_stage1_total + weight * distance_stage1.mean().float()
-        fdm_order = distance_stage1 < distance_stage0
+        fdm_order = distance_stage1 < distance_ref
+        action_order = action_error_stage1 < action_error_ref
         order_total = order_total + weight * fdm_order.float().mean()
+        ccr_weight_total = ccr_weight_total + weight * ccr_weight.float()
+        reference_ff_total = reference_ff_total + weight * reference_is_ff.float().mean()
+        action_order_total = action_order_total + weight * action_order.float().mean()
         agreement_total = agreement_total + weight * (fdm_order == action_order).float().mean()
 
         if num_horizons > 1:
             metrics[f"fdm_gt_loss_h{horizon_index}"] = gt_loss.detach()
-            metrics[f"fdm_stage0_loss_h{horizon_index}"] = stage0_loss.detach()
-            metrics[f"fdm_stage1_loss_h{horizon_index}"] = stage1_loss.detach()
-            metrics[f"fdm_rank_loss_h{horizon_index}"] = rank_loss.detach()
+            metrics[f"fdm_ccr_loss_h{horizon_index}"] = ccr_loss.detach()
 
     metrics.update({
         "fdm_loss": total_loss.detach(),
         "fdm_gt_loss": gt_loss_total.detach(),
-        "fdm_stage0_loss": stage0_loss_total.detach(),
-        "fdm_stage1_loss": stage1_loss_total.detach(),
-        "fdm_rank_loss": rank_loss_total.detach(),
+        "fdm_ccr_loss": ccr_loss_total.detach(),
+        "fdm_ccr_weight": ccr_weight_total.detach(),
         "fdm_dist_gt": distance_gt_total.detach(),
         "fdm_dist_stage0": distance_stage0_total.detach(),
+        "fdm_dist_ff": distance_ff_total.detach(),
+        "fdm_dist_ref": distance_ref_total.detach(),
         "fdm_dist_stage1": distance_stage1_total.detach(),
-        "fdm_gap_stage1_stage0": (distance_stage0_total - distance_stage1_total).detach(),
-        "fdm_order_stage1_stage0": order_total.detach(),
+        "fdm_gap_stage1_ref": (distance_ref_total - distance_stage1_total).detach(),
+        "fdm_order_stage1_ref": order_total.detach(),
+        "fdm_reference_ff_fraction": reference_ff_total.detach(),
+        "raw_action_mse_ff": action_error_ff.mean().detach(),
         "raw_action_mse_stage0": action_error_stage0.mean().detach(),
         "raw_action_mse_stage1": action_error_stage1.mean().detach(),
-        "action_order_stage1_stage0": action_order.float().mean().detach(),
+        "action_order_stage1_ref": action_order_total.detach(),
         "action_fdm_order_agreement": agreement_total.detach(),
     })
     total_loss = total_loss.to(device=action_output["loss"].device, dtype=action_output["loss"].dtype)
@@ -285,11 +270,12 @@ class ActEffectDefaultConfig:
 
     # --- Registry identifier (must match @FRAMEWORK_REGISTRY.register) ---
     name: str = "ActEffect"
+    feedforward_loss_weight: float = 0.1
 
     # === VLM backbone (Qwen3-VL) ===
     qwenvl: dict = field(
         default_factory=lambda: {
-            "base_vlm": "./playground/Pretrained_models/Qwen3-VL-4B-Instruct",
+            "base_vlm": "./playground/Pretrained_models/Qwen3-VL-4B-Instruct-Action",
             "attn_implementation": "flash_attention_2",
             "vl_hidden_dim": 2048,
         }
@@ -299,7 +285,7 @@ class ActEffectDefaultConfig:
     dinov3: dict = field(
         default_factory=lambda: {
             "enabled": True,
-            "model_path": "/root/tianyi/LDA-1B/playground/Pretrained_models/dinov3-vits16-pretrain-lvd1689m",
+            "model_path": "./playground/Pretrained_models/dinov3-vits16-pretrain-lvd1689m",
             "freeze_dino": True,
             "input_size": [224, 224],
             "include_cls_token": False,
@@ -350,11 +336,9 @@ class ActEffectDefaultConfig:
         default_factory=lambda: {
             "enabled": True,
             "dynamics_loss_weight": 1.0,
-            "stage0_loss_weight": 0.05,
-            "stage1_loss_weight": 0.05,
-            "joint_rank_loss_weight": 0.005,
-            "rank_margin": 0.0,
-            "rank_tau": 0.01,
+            "ccr_loss_weight": 1.0,
+            "ccr_margin": 0.0,
+            "ccr_temperature": 0.1,
             "detach_dino": True,
             "hidden_dim": 768,
             "depth": 4,
@@ -387,6 +371,12 @@ class ActEffect(baseframework):
         self.action_model: GR00TMIPActionHead = get_action_model(config=self.config)
         self.action_horizon = int(self.config.framework.action_model.action_horizon)
         self.chunk_len = self.action_horizon
+        self.feedforward_loss_weight = float(_get_config_value(self.config.framework, "feedforward_loss_weight", 0.1))
+        self.feedforward_head = nn.Sequential(
+            nn.Linear(self.qwen_hidden_size, self.qwen_hidden_size),
+            nn.GELU(),
+            nn.Linear(self.qwen_hidden_size, int(self.config.framework.action_model.action_dim)),
+        )
 
         self.dino_cfg = self.config.framework.get("dinov3", {})
         self.dino_enabled = _get_bool(self.dino_cfg, "enabled", True)
@@ -405,7 +395,7 @@ class ActEffect(baseframework):
             model_path = _get_config_value(
                 self.dino_cfg,
                 "model_path",
-                "/root/tianyi/LDA-1B/playground/Pretrained_models/dinov3-vits16-pretrain-lvd1689m",
+                "./playground/Pretrained_models/dinov3-vits16-pretrain-lvd1689m",
             )
             self.dino_model = DINOv3ViTModel.from_pretrained(str(model_path))
             if _get_bool(self.dino_cfg, "freeze_dino", True):
@@ -428,13 +418,15 @@ class ActEffect(baseframework):
         self.fdm_cfg = self.config.framework.get("fdm", {})
         self.fdm_enabled = _get_bool(self.fdm_cfg, "enabled", True)
         self.fdm_dynamics_loss_weight = float(_get_config_value(self.fdm_cfg, "dynamics_loss_weight", 1.0))
-        self.fdm_stage0_loss_weight = float(_get_config_value(self.fdm_cfg, "stage0_loss_weight", 0.05))
-        self.fdm_stage1_loss_weight = float(_get_config_value(self.fdm_cfg, "stage1_loss_weight", 0.05))
-        self.fdm_joint_rank_loss_weight = float(_get_config_value(self.fdm_cfg, "joint_rank_loss_weight", 0.005))
-        self.fdm_rank_margin = float(_get_config_value(self.fdm_cfg, "rank_margin", 0.0))
-        self.fdm_rank_tau = float(_get_config_value(self.fdm_cfg, "rank_tau", 0.01))
-        if self.fdm_rank_tau <= 0:
-            raise ValueError(f"fdm.rank_tau must be positive, got {self.fdm_rank_tau}")
+        self.fdm_ccr_loss_weight = float(_get_config_value(self.fdm_cfg, "ccr_loss_weight", 1.0))
+        self.fdm_ccr_margin = float(_get_config_value(self.fdm_cfg, "ccr_margin", 0.0))
+        self.fdm_ccr_temperature = float(_get_config_value(self.fdm_cfg, "ccr_temperature", 0.1))
+        if self.feedforward_loss_weight < 0 or self.fdm_dynamics_loss_weight < 0 or self.fdm_ccr_loss_weight < 0:
+            raise ValueError("ActEffect loss weights must be non-negative")
+        if self.fdm_ccr_margin < 0:
+            raise ValueError(f"fdm.ccr_margin must be non-negative, got {self.fdm_ccr_margin}")
+        if self.fdm_ccr_temperature <= 0:
+            raise ValueError(f"fdm.ccr_temperature must be positive, got {self.fdm_ccr_temperature}")
         self.fdm_detach_dino = _get_bool(self.fdm_cfg, "detach_dino", True)
         self.fdm_condition_num_images = int(_get_config_value(self.fdm_cfg, "condition_num_images", 2))
         self.fdm_multi_horizon = _get_bool(self.fdm_cfg, "multi_horizon", False)
@@ -511,6 +503,22 @@ class ActEffect(baseframework):
                 return_dict=True,
             )
         qwen_tokens = qwen_outputs.hidden_states[-1]
+        if qwen_tokens.shape[:2] != input_ids.shape:
+            raise ValueError(
+                f"Qwen hidden states and input IDs must align, got {tuple(qwen_tokens.shape[:2])} "
+                f"and {tuple(input_ids.shape)}"
+            )
+        action_mask = input_ids.to(device=qwen_tokens.device) == self.action_token_id
+        positions = torch.arange(input_ids.shape[1], device=qwen_tokens.device).unsqueeze(0).expand_as(action_mask)
+        action_positions = torch.where(action_mask, positions, -1).topk(
+            self.action_horizon, dim=1
+        ).values.sort(dim=1).values
+        action_queries = qwen_tokens.gather(
+            1, action_positions.unsqueeze(-1).expand(-1, -1, qwen_tokens.shape[-1])
+        )
+        feedforward_actions = self.feedforward_head(
+            action_queries.to(dtype=self.feedforward_head[0].weight.dtype)
+        ).float()
         current_tokens, dino_condition, patch_indices = _encode_dino(
             self,
             condition_images,
@@ -574,6 +582,7 @@ class ActEffect(baseframework):
             dtype=condition.dtype,
         )
         actions_target = actions[:, -self.action_horizon :]
+        feedforward_loss = F.l1_loss(feedforward_actions, actions_target.float())
         states = torch.tensor(np.array(states), device=condition.device, dtype=condition.dtype) if states is not None else None
         with torch.autocast("cuda", dtype=torch.float32):
             action_output = self.action_model(
@@ -586,16 +595,18 @@ class ActEffect(baseframework):
         fdm_loss, metrics = _compute_fdm_loss(
             self,
             action_output,
+            feedforward_actions,
             actions_target,
             current_tokens,
             future_tokens,
             patch_indices,
         )
         output = {
-            "action_loss": action_output["loss"] + fdm_loss,
+            "action_loss": action_output["loss"] + self.feedforward_loss_weight * feedforward_loss + fdm_loss,
             "raw_action_loss": action_output["action_loss"].detach(),
             "mip_action_loss0": action_output["mip_action_loss0"].detach(),
             "mip_action_loss1": action_output["mip_action_loss1"].detach(),
+            "feedforward_action_loss": feedforward_loss.detach(),
         }
         output.update({key: value.detach() for key, value in metrics.items()})
         return output
