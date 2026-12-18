@@ -49,7 +49,7 @@ CKPT=/path/to/checkpoint.pt TASK_SUITE_NAME=libero_goal bash examples/LIBERO/eva
 | Simulation | Real World |
 | --- | --- |
 | [LIBERO](examples/LIBERO/README.md) | [USB manipulation](deployment/WORKSTATION_DEPLOYMENT_ZH.md) |
-| [LIBERO-Plus](examples/LIBERO-plus/README.md) | SPS sorting |
+| [LIBERO-Plus](examples/LIBERO-plus/README.md) | |
 | [RoboCasa-GR1](examples/Robocasa_tabletop/README.md) | |
 
 ## Results
