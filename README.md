@@ -54,7 +54,7 @@ CKPT=/path/to/checkpoint.pt TASK_SUITE_NAME=libero_goal bash examples/LIBERO/eva
 
 ## Results
 
-Since the world model is removed at deployment, ActEffect combines state-of-the-art control performance with efficient inference, reaching 99.0% on LIBERO, 67.5% on RoboCasa-GR1, and 91.5% on real-world USB manipulation and 78.0% grasping success on SPS sorting.
+Since the world model is removed at deployment, ActEffect combines state-of-the-art control performance with efficient inference, reaching 99.0% on LIBERO, 67.5% on RoboCasa-GR1, and 91.5% on real-world USB manipulation.
 
 ![Effect of consequence feedback on corrective behavior.](assets/usb.png)
 
